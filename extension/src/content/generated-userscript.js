@@ -290,6 +290,286 @@ export function runYoutubeTools() {
   }
 
   // --- 02-download.js ---
+  const DOWNLOAD_HISTORY_KEY = 'YT_DOWNLOAD_HISTORY';
+  const DOWNLOAD_HISTORY_MAX = 12;
+  const DOWNLOAD_TOUR_SEEN_KEY = 'YT_DOWNLOAD_TOUR_SEEN';
+
+  function getDownloadHistory() {
+    try {
+      const raw = GM_getValue(DOWNLOAD_HISTORY_KEY, []);
+      if (Array.isArray(raw)) return raw;
+      if (typeof raw === 'string') {
+        const parsed = JSON.parse(raw || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+      }
+    } catch (e) {}
+    return [];
+  }
+
+  function saveDownloadHistoryEntry(entry) {
+    if (!entry?.downloadUrl) return;
+    const next = [
+      entry,
+      ...getDownloadHistory().filter((item) => item.downloadUrl !== entry.downloadUrl),
+    ].slice(0, DOWNLOAD_HISTORY_MAX);
+    GM_setValue(DOWNLOAD_HISTORY_KEY, next);
+    try {
+      renderDownloadHistoryPanel();
+    } catch (e) {}
+  }
+
+  function clearDownloadHistory() {
+    GM_setValue(DOWNLOAD_HISTORY_KEY, []);
+    try {
+      renderDownloadHistoryPanel();
+    } catch (e) {}
+  }
+
+  function formatHistoryTime(ts) {
+    try {
+      return new Date(ts).toLocaleString();
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function renderDownloadHistoryPanel() {
+    const panel = document.getElementById('yt-download-history-panel');
+    if (!panel) return;
+    const list = getDownloadHistory();
+    if (!list.length) {
+      panel.innerHTML = `
+        <div class="yt-dl-history-head">
+          <strong>Download history</strong>
+          <button type="button" class="yt-dl-history-clear" disabled>Clear</button>
+        </div>
+        <div class="yt-dl-history-empty">No downloads yet. Convert a video or audio file to see it here.</div>
+      `;
+      return;
+    }
+    panel.innerHTML = `
+      <div class="yt-dl-history-head">
+        <strong>Download history</strong>
+        <button type="button" class="yt-dl-history-clear">Clear</button>
+      </div>
+      <div class="yt-dl-history-list">
+        ${list
+          .map((item, index) => {
+            const thumb = item.thumbnail
+              ? `<img class="yt-dl-history-thumb" src="${String(item.thumbnail).replace(/"/g, '&quot;')}" alt="" loading="lazy" />`
+              : `<div class="yt-dl-history-thumb yt-dl-history-thumb--empty"></div>`;
+            const title = String(item.title || 'Untitled').replace(/</g, '&lt;');
+            const meta = [item.format, formatHistoryTime(item.at)].filter(Boolean).join(' · ');
+            return `
+              <div class="yt-dl-history-item" data-index="${index}">
+                ${thumb}
+                <div class="yt-dl-history-meta">
+                  <div class="yt-dl-history-title" title="${title}">${title}</div>
+                  <div class="yt-dl-history-sub">${meta.replace(/</g, '&lt;')}</div>
+                </div>
+                <button type="button" class="yt-dl-history-open" data-url="${String(item.downloadUrl || '').replace(/"/g, '&quot;')}" title="Open last link">
+                  <i class="fa-solid fa-download"></i>
+                </button>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  function openDownloadHistoryPanel(forceShow) {
+    const panel = document.getElementById('yt-download-history-panel');
+    if (!panel) return;
+    renderDownloadHistoryPanel();
+    if (forceShow === true) panel.style.display = 'block';
+    else if (forceShow === false) panel.style.display = 'none';
+    else panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+  }
+
+  function closeDownloadTour() {
+    const overlay = document.getElementById('yt-dl-tour');
+    if (!overlay) return;
+    try {
+      if (typeof overlay.__cleanup === 'function') overlay.__cleanup();
+    } catch (e) {}
+    overlay.remove();
+  }
+
+  function startDownloadTour() {
+    closeDownloadTour();
+    const steps = [
+      {
+        selector: '.containerButtons .btn1',
+        title: 'Download video',
+        text: 'Open the MP4 quality menu for the current video.',
+      },
+      {
+        selector: '.containerButtons .btn2',
+        title: 'Download audio',
+        text: 'Open the audio format menu (MP3, M4A, FLAC, and more).',
+      },
+      {
+        prepare: () => {
+          // Show the video quality menu so the highlight has a real target.
+          try {
+            document.querySelector('.containerButtons .btn1')?.click();
+          } catch (e) {}
+        },
+        selector: '.formulariodescarga:not(.ocultarframe) .selectcalidades',
+        fallback: '.formulariodescarga .selectcalidades',
+        title: 'Pick a quality',
+        text: 'Choose the quality or audio format, then the download card appears.',
+      },
+      {
+        prepare: () => {
+          const select = document.querySelector('.formulariodescarga .selectcalidades');
+          const option = select?.querySelector('option[value="720"]') || select?.querySelector('option[value]');
+          if (select && option) {
+            select.value = option.value;
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        },
+        selector: '#descargando:not(.ocultarframe) .download-btn, #descargando.video .download-btn',
+        fallback: '#descargando .download-btn',
+        title: 'Start the download',
+        text: 'Press Download and wait for the progress bar. Allow pop-ups so the file can open.',
+      },
+      {
+        selector: '#yt-dl-history-toggle',
+        title: 'Download history',
+        text: 'Reopen the last file link and see covers and titles from recent downloads.',
+      },
+    ];
+
+    let index = 0;
+    const overlay = document.createElement('div');
+    overlay.id = 'yt-dl-tour';
+    overlay.innerHTML = `
+      <div class="yt-dl-tour-backdrop"></div>
+      <div class="yt-dl-tour-card">
+        <div class="yt-dl-tour-step"></div>
+        <strong class="yt-dl-tour-title"></strong>
+        <p class="yt-dl-tour-text"></p>
+        <div class="yt-dl-tour-actions">
+          <button type="button" class="yt-dl-tour-skip">Skip</button>
+          <button type="button" class="yt-dl-tour-next">Next</button>
+        </div>
+      </div>
+      <div class="yt-dl-tour-highlight"></div>
+    `;
+    document.body.appendChild(overlay);
+
+    const highlight = overlay.querySelector('.yt-dl-tour-highlight');
+    const titleEl = overlay.querySelector('.yt-dl-tour-title');
+    const textEl = overlay.querySelector('.yt-dl-tour-text');
+    const stepEl = overlay.querySelector('.yt-dl-tour-step');
+    const nextBtn = overlay.querySelector('.yt-dl-tour-next');
+
+    const findVisible = (selector) => {
+      const nodes = Array.from(document.querySelectorAll(selector));
+      return (
+        nodes.find((el) => {
+          const rect = el.getBoundingClientRect();
+          const style = window.getComputedStyle(el);
+          return (
+            rect.width > 2 &&
+            rect.height > 2 &&
+            style.display !== 'none' &&
+            style.visibility !== 'hidden' &&
+            style.opacity !== '0'
+          );
+        }) || null
+      );
+    };
+
+    const paintHighlight = (target) => {
+      if (!target) {
+        highlight.style.display = 'none';
+        return;
+      }
+      const rect = target.getBoundingClientRect();
+      // Overlay is position:fixed, so use viewport coords (no scrollY/scrollX).
+      highlight.style.display = 'block';
+      highlight.style.top = `${Math.max(0, rect.top - 8)}px`;
+      highlight.style.left = `${Math.max(0, rect.left - 8)}px`;
+      highlight.style.width = `${Math.max(36, rect.width + 16)}px`;
+      highlight.style.height = `${Math.max(36, rect.height + 16)}px`;
+    };
+
+    const placeStep = () => {
+      const step = steps[index];
+      try {
+        if (typeof step.prepare === 'function') step.prepare();
+      } catch (e) {}
+
+      stepEl.textContent = `Step ${index + 1} of ${steps.length}`;
+      titleEl.textContent = step.title;
+      textEl.textContent = step.text;
+      nextBtn.textContent = index === steps.length - 1 ? 'Done' : 'Next';
+
+      const resolveTarget = () =>
+        findVisible(step.selector) ||
+        (step.fallback ? findVisible(step.fallback) : null) ||
+        document.querySelector(step.selector) ||
+        (step.fallback ? document.querySelector(step.fallback) : null);
+
+      let target = resolveTarget();
+      paintHighlight(target);
+      if (!target) return;
+
+      try {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      } catch (e) {}
+
+      // Re-measure after layout/scroll so the box stays on the real button.
+      requestAnimationFrame(() => {
+        target = resolveTarget();
+        paintHighlight(target);
+        setTimeout(() => paintHighlight(resolveTarget()), 180);
+      });
+    };
+
+    overlay.querySelector('.yt-dl-tour-skip').addEventListener('click', () => {
+      GM_setValue(DOWNLOAD_TOUR_SEEN_KEY, true);
+      closeDownloadTour();
+    });
+    overlay.querySelector('.yt-dl-tour-backdrop').addEventListener('click', () => {
+      GM_setValue(DOWNLOAD_TOUR_SEEN_KEY, true);
+      closeDownloadTour();
+    });
+    nextBtn.addEventListener('click', () => {
+      if (index >= steps.length - 1) {
+        GM_setValue(DOWNLOAD_TOUR_SEEN_KEY, true);
+        closeDownloadTour();
+        return;
+      }
+      index += 1;
+      placeStep();
+    });
+
+    const onReposition = () => paintHighlight(
+      findVisible(steps[index].selector) ||
+        (steps[index].fallback ? findVisible(steps[index].fallback) : null) ||
+        document.querySelector(steps[index].selector)
+    );
+    placeStep();
+    window.addEventListener('resize', onReposition);
+    window.addEventListener('scroll', onReposition, true);
+    overlay.__cleanup = () => {
+      window.removeEventListener('resize', onReposition);
+      window.removeEventListener('scroll', onReposition, true);
+    };
+  }
+
+  function maybeShowDownloadTourOnce() {
+    if (GM_getValue(DOWNLOAD_TOUR_SEEN_KEY, false)) return;
+    setTimeout(() => {
+      if (!document.querySelector('.btn1') || !document.querySelector('.btn2')) return;
+      startDownloadTour();
+    }, 1200);
+  }
+
   async function startDownloadVideoOrAudio(format, container) {
     const videoURL = window.location.href;
     // Notify('info', 'Starting download...');
@@ -316,20 +596,55 @@ export function runYoutubeTools() {
     const progressFill = container.querySelector('.progress-fill');
     const progressText = container.querySelector('.progress-text');
     const downloadText = container.querySelector('.download-text');
+    const downloadQuality = container.querySelector('.download-quality');
 
     // Set downloading flag
     container.dataset.downloading = 'true';
     container.dataset.urlOpened = 'false';
     container.dataset.lastDownloadUrl = '';
+    container.__ytDownloadMeta = {
+      title: document.title.replace(/ - YouTube$/i, '').trim() || 'YouTube video',
+      thumbnail: '',
+      format: String(format),
+      videoUrl: videoURL,
+      videoId: paramsVideoURL() || '',
+    };
 
     // Update UI to show progress
     downloadBtn.style.display = 'none';
     retryBtn.style.display = 'none';
     progressRetryBtn.style.display = 'block';
+    progressRetryBtn.title = 'Retry';
     if (downloadAgainBtn) downloadAgainBtn.style.display = 'none';
     progressContainer.style.display = 'flex';
     progressFill.style.width = '0%';
     progressText.textContent = '0%';
+    container.classList.remove('completed');
+
+    // Keep the UI branded as Youtube Tools — never show provider names.
+    const setStatus = (statusText, detail) => {
+      const label = detail || String(format);
+      if (downloadText) downloadText.textContent = statusText;
+      if (downloadQuality) downloadQuality.textContent = label;
+    };
+    setStatus('Preparing download...', String(format));
+
+    // Opening /api/v2/download in the address bar has no loader.to Referer, so SaveNow
+    // answers api_key_required. The same request from loader.to starts the job, and
+    // /api/progress returns the file on a host like bernice23.savenow.to.
+    const providerHeaders = (targetUrl) => {
+      const headers = { Accept: 'application/json, text/plain, */*' };
+      try {
+        const host = new URL(String(targetUrl)).hostname;
+        if (/(^|\.)(savenow\.to|lbserver\.xyz)$/i.test(host)) {
+          headers.Referer = 'https://en.loader.to/';
+          headers.Origin = 'https://en.loader.to';
+          headers['X-Yt-Referer'] = 'https://en.loader.to/';
+          headers['X-Yt-Origin'] = 'https://en.loader.to';
+        }
+      } catch (e) {}
+      return headers;
+    };
 
     // Prefer GM_xmlhttpRequest so provider calls are not blocked by page CORS.
     const fetchJsonWithTimeout = (url, timeoutMs = 20000) => {
@@ -357,9 +672,7 @@ export function runYoutubeTools() {
             url: String(url),
             timeout: timeoutMs,
             anonymous: true,
-            headers: {
-              Accept: 'application/json, text/plain, */*',
-            },
+            headers: providerHeaders(url),
             onload: (res) => {
               const status = Number(res.status) || 0;
               if (status < 200 || status >= 300) {
@@ -399,6 +712,18 @@ export function runYoutubeTools() {
       container.dataset.downloading = 'false';
       container.dataset.urlOpened = 'false';
       container.dataset.lastDownloadUrl = '';
+      setStatus('Download failed. Retry?', String(format));
+    };
+
+    const rememberMeta = (payload) => {
+      const meta = container.__ytDownloadMeta || {};
+      const info = payload?.info || {};
+      meta.title = payload?.title || info.title || meta.title;
+      meta.thumbnail =
+        payload?.thumbnail_url || info.image || info.thumbnail || meta.thumbnail || '';
+      meta.format = payload?.full_format || payload?.format || meta.format || String(format);
+      container.__ytDownloadMeta = meta;
+      return meta;
     };
 
     const markCompleteAndOpen = (downloadUrl) => {
@@ -415,12 +740,27 @@ export function runYoutubeTools() {
       // Update UI to show completion
       container.classList.add('completed');
       container.classList.remove('video', 'audio');
-      downloadText.textContent = 'Download Complete!';
+      const meta = container.__ytDownloadMeta || {};
+      setStatus('Download Complete!', meta.format || String(format));
       progressFill.style.width = '100%';
       progressText.textContent = '100%';
-      progressRetryBtn.style.display = 'none';
-      if (downloadAgainBtn) downloadAgainBtn.style.display = 'flex';
+      // Keep retry available after success (restart conversion) + download-again (reopen link)
+      progressRetryBtn.style.display = 'block';
+      progressRetryBtn.title = 'Retry conversion';
+      if (downloadAgainBtn) {
+        downloadAgainBtn.style.display = 'flex';
+        downloadAgainBtn.title = 'Open last download link';
+      }
       container.dataset.downloading = 'false';
+      saveDownloadHistoryEntry({
+        title: meta.title || 'YouTube download',
+        thumbnail: meta.thumbnail || '',
+        format: meta.format || String(format),
+        downloadUrl: String(downloadUrl),
+        videoUrl: meta.videoUrl || videoURL,
+        videoId: meta.videoId || paramsVideoURL() || '',
+        at: Date.now(),
+      });
       try {
         window.open(downloadUrl);
       } catch (e) {
@@ -429,6 +769,7 @@ export function runYoutubeTools() {
     };
 
     const pollProgressUrl = (progressURL) => {
+      setStatus('Converting...', String(format));
       container.__ytDownloadPoll = setInterval(async () => {
         try {
           const progressData = await fetchJsonWithTimeout(progressURL, 15000);
@@ -436,6 +777,8 @@ export function runYoutubeTools() {
           const progress = Math.min((Number(progressData.progress) || 0) / 10, 100);
           progressFill.style.width = `${progress}%`;
           progressText.textContent = `${Math.round(progress)}%`;
+          const meta = rememberMeta(progressData);
+          setStatus(progress >= 100 ? 'Finishing...' : 'Converting...', meta.format || String(format));
 
           if (Number(progressData.progress) >= 1000 && progressData.download_url) {
             clearInterval(container.__ytDownloadPoll);
@@ -452,17 +795,21 @@ export function runYoutubeTools() {
     };
 
     const trySaveNowProvider = async (baseUrl) => {
-      const url = new URL('/ajax/download.php', baseUrl);
-      url.searchParams.set('copyright', '0');
-      url.searchParams.set('allow_extended_duration', '1');
+      setStatus('Preparing download...', String(format));
+      const url = new URL('/api/v2/download', baseUrl);
       url.searchParams.set('format', String(format));
       url.searchParams.set('url', videoURL);
-      url.searchParams.set('api', API_KEY_DEVELOPERMDCM);
+      url.searchParams.set('apikey', API_KEY_DEVELOPERMDCM);
+      url.searchParams.set('allow_extended_duration', '1');
       const data = await fetchJsonWithTimeout(url.toString(), 25000);
-      if (!data?.success || !data?.progress_url) {
-        throw new Error('SaveNow provider did not return success/progress_url');
+      const progressUrl =
+        data?.progress_url ||
+        (data?.id ? new URL(`/api/progress?id=${encodeURIComponent(data.id)}`, baseUrl).toString() : '');
+      if (!data?.success || !progressUrl) {
+        throw new Error(data?.message || data?.error_code || 'SaveNow provider did not return success/progress_url');
       }
-      return data;
+      rememberMeta(data);
+      return { ...data, progress_url: progressUrl };
     };
 
     const tryDubsProvider = async () => {
@@ -473,6 +820,7 @@ export function runYoutubeTools() {
       startUrl.searchParams.set('id', videoId);
       startUrl.searchParams.set('format', String(format));
 
+      setStatus('Preparing download...', String(format));
       const startData = await fetchJsonWithTimeout(startUrl.toString(), 25000);
       if (!startData?.success || !startData?.progressId) {
         throw new Error('Dubs provider did not return success/progressId');
@@ -488,6 +836,7 @@ export function runYoutubeTools() {
           const progress = Math.min(rawProgress / 10, 100);
           progressFill.style.width = `${progress}%`;
           progressText.textContent = `${Math.round(progress)}%`;
+          setStatus(progress >= 100 ? 'Finishing...' : 'Converting...', String(format));
 
           if (st?.finished && st?.downloadUrl) {
             clearInterval(container.__ytDownloadPoll);
@@ -1907,14 +2256,15 @@ export function runYoutubeTools() {
   function getLikesFromDom() {
     // Try grab visible like count (YouTube UI varies a lot)
     const likeBtn =
-      $e('#top-level-buttons-computed like-button-view-model button-view-model button') ||
       $e('#top-level-buttons-computed like-button-view-model button') ||
-      $e('#top-level-buttons-computed ytd-toggle-button-renderer:nth-child(1)') ||
-      $e('segmented-like-dislike-button-view-model like-button-view-model');
+      $e('segmented-like-dislike-button-view-model like-button-view-model button') ||
+      $e('like-button-view-model button.ytSpecButtonShapeNextHost') ||
+      $e('#top-level-buttons-computed ytd-toggle-button-renderer:nth-child(1)');
     if (!likeBtn) return null;
 
     // Prefer visible counter first; aria-label can include locale thousands separators (17.606) that are ambiguous.
     const candidates = [
+      likeBtn.querySelector?.('.ytSpecButtonShapeNextButtonTextContent')?.textContent,
       likeBtn.querySelector?.('.yt-spec-button-shape-next__button-text-content')?.textContent,
       likeBtn.textContent,
       likeBtn.getAttribute?.('aria-label'),
@@ -1925,6 +2275,57 @@ export function runYoutubeTools() {
       if (n != null) return n;
     }
     return null;
+  }
+
+  function getWatchDislikeButton() {
+    return (
+      $e('#top-level-buttons-computed dislike-button-view-model button') ||
+      $e('segmented-like-dislike-button-view-model dislike-button-view-model button') ||
+      $e('.ytSegmentedLikeDislikeButtonViewModelSegmentedButtonsWrapper dislike-button-view-model button') ||
+      $e('dislike-button-view-model button.ytSpecButtonShapeNextHost') ||
+      $e('dislike-button-view-model button')
+    );
+  }
+
+  // Inject count like the native like button (text next to icon) — never replace button HTML.
+  function setWatchDislikeCount(dislikes) {
+    const btn = getWatchDislikeButton();
+    if (!btn) return false;
+
+    btn.classList.remove(
+      'ytSpecButtonShapeNextIconButton',
+      'yt-spec-button-shape-next--icon-button'
+    );
+    if (
+      !btn.classList.contains('ytSpecButtonShapeNextIconLeading') &&
+      !btn.classList.contains('yt-spec-button-shape-next--icon-leading')
+    ) {
+      btn.classList.add('ytSpecButtonShapeNextIconLeading');
+    }
+
+    let textEl =
+      btn.querySelector('[data-yt-tools-dislike-count]') ||
+      btn.querySelector('.ytSpecButtonShapeNextButtonTextContent') ||
+      btn.querySelector('.yt-spec-button-shape-next__button-text-content');
+
+    if (!textEl) {
+      textEl = document.createElement('div');
+      textEl.className =
+        'ytSpecButtonShapeNextButtonTextContent ytSpecButtonShapeNextElevatedContent';
+      textEl.setAttribute('data-yt-tools-dislike-count', '1');
+      const icon =
+        btn.querySelector('.ytSpecButtonShapeNextIcon') ||
+        btn.querySelector('.yt-spec-button-shape-next__icon');
+      const light = btn.querySelector('yt-light-shape');
+      if (icon) icon.after(textEl);
+      else if (light) light.before(textEl);
+      else btn.appendChild(textEl);
+    } else {
+      textEl.setAttribute('data-yt-tools-dislike-count', '1');
+    }
+
+    textEl.textContent = FormatterNumber(dislikes, 0);
+    return true;
   }
 
   function updateLikeDislikeBar(likes, dislikes) {
@@ -2001,87 +2402,104 @@ export function runYoutubeTools() {
 
 //   Dislikes video
   async function videoDislike() {
+    if (!document.location.href.includes('youtube.com/watch')) return;
 
-    validoUrl = document.location.href;
+    validoUrl = paramsVideoURL();
+    if (!validoUrl) return;
 
-    const validoVentana = $e('#below > ytd-watch-metadata > div');
-    if (validoVentana != undefined && document.location.href.split('?v=')[0].includes('youtube.com/watch')) {
-        validoUrl = paramsVideoURL();
-        let dislikes = null;
-        const persisted = getLikesDislikesFromPersistedCache(validoUrl);
-        if (persisted && persisted.dislikes != null) {
-          dislikes = persisted.dislikes;
+    let dislikes = null;
+    const persisted = getLikesDislikesFromPersistedCache(validoUrl);
+    if (persisted && persisted.dislikes != null) {
+      dislikes = persisted.dislikes;
+    } else {
+      try {
+        const respuesta = await fetch(`${apiDislikes}${validoUrl}`);
+        const datosShort = await respuesta.json();
+        dislikes = Number(datosShort?.dislikes);
+        if (Number.isFinite(dislikes)) {
+          const likes = getLikesFromDom();
+          const viewCount = Number(datosShort?.viewCount);
+          const rating = Number(datosShort?.rating);
+          setLikesDislikesToPersistedCache(
+            validoUrl,
+            likes != null ? likes : undefined,
+            dislikes,
+            Number.isFinite(viewCount) ? viewCount : undefined,
+            Number.isFinite(rating) && rating >= 0 && rating <= 5 ? rating : undefined
+          );
         } else {
-          const urlShorts = `${apiDislikes}${validoUrl}`;
-          try {
-            const respuesta = await fetch(urlShorts);
-            const datosShort = await respuesta.json();
-            dislikes = Number(datosShort?.dislikes);
-            if (Number.isFinite(dislikes)) {
-              const likes = getLikesFromDom();
-              const viewCount = Number(datosShort?.viewCount);
-              const rating = Number(datosShort?.rating);
-              setLikesDislikesToPersistedCache(validoUrl, likes != null ? likes : undefined, dislikes, Number.isFinite(viewCount) ? viewCount : undefined, (Number.isFinite(rating) && rating >= 0 && rating <= 5) ? rating : undefined);
-            }
-          } catch (error) {
-            console.log(error);
-          }
+          dislikes = null;
         }
-        if (dislikes != null) {
-          const dislikes_content = $e('#top-level-buttons-computed > segmented-like-dislike-button-view-model > yt-smartimation > div > div > dislike-button-view-model > toggle-button-view-model > button-view-model > button');
-          if (dislikes_content !== undefined) {
-            dislikes_content.style = 'width: 90px';
-            dislikes_content.innerHTML = `
-              <svg class="svg-dislike-icon" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M7 13v-8a1 1 0 0 0 -1 -1h-2a1 1 0 0 0 -1 1v7a1 1 0 0 0 1 1h3a4 4 0 0 1 4 4v1a2 2 0 0 0 4 0v-5h3a2 2 0 0 0 2 -2l-1 -5a2 3 0 0 0 -2 -2h-7a3 3 0 0 0 -3 3" /></svg>
-              ${FormatterNumber(dislikes, 0)}`;
-          }
-          __ytToolsRuntime.dislikesCache = { videoId: validoUrl, dislikes, ts: Date.now() };
-          try {
-            const st = JSON.parse(GM_getValue('ytSettingsMDCM', '{}'));
-            scheduleLikeBarUpdate(st, 5);
-          } catch (e) {}
-        }
+      } catch (error) {
+        console.log(error);
+        dislikes = null;
+      }
     }
+
+    if (dislikes == null || !Number.isFinite(dislikes)) return;
+
+    // Retry a few times — YT often mounts the segmented buttons late.
+    const paint = (attempt = 0) => {
+      if (setWatchDislikeCount(dislikes)) {
+        __ytToolsRuntime.dislikesCache = { videoId: validoUrl, dislikes, ts: Date.now() };
+        try {
+          const st = JSON.parse(GM_getValue('ytSettingsMDCM', '{}'));
+          scheduleLikeBarUpdate(st, 5);
+        } catch (e) {}
+        return;
+      }
+      if (attempt < 6) setTimeout(() => paint(attempt + 1), 400);
+    };
+    paint(0);
   }
 
   // dislikes shorts + views button (viewCount from Return YouTube Dislike API)
   async function shortDislike() {
-    validoUrl = document.location.href;
+    if (document.location.href.split('/')[3] !== 'shorts') return;
+    validoUrl = document.location.href.split('/')[4];
+    if (!validoUrl) return;
+
     const validoVentanaShort = $m(
       "#button-bar > reel-action-bar-view-model > dislike-button-view-model > toggle-button-view-model > button-view-model > label > div > span"
     );
-    
-    if (validoVentanaShort != undefined && document.location.href.split('/')[3] === 'shorts') {
-      validoUrl = document.location.href.split('/')[4];
-      let dislikes = null;
-      let viewCount = null;
-      let rating = null;
-      const persisted = getLikesDislikesFromPersistedCache(validoUrl);
-      if (persisted && persisted.dislikes != null) {
-        dislikes = persisted.dislikes;
-        viewCount = persisted.viewCount ?? null;
-        rating = persisted.rating ?? null;
-      } else {
-        const urlShorts = `${apiDislikes}${validoUrl}`;
-        try {
-          const respuesta = await fetch(urlShorts);
-          const datosShort = await respuesta.json();
-          dislikes = Number(datosShort?.dislikes);
-          viewCount = Number(datosShort?.viewCount);
-          rating = Number(datosShort?.rating);
-          if (Number.isFinite(dislikes)) setLikesDislikesToPersistedCache(validoUrl, undefined, dislikes, Number.isFinite(viewCount) ? viewCount : undefined, (Number.isFinite(rating) && rating >= 0 && rating <= 5) ? rating : undefined);
-        } catch (error) {
-          console.log(error);
+
+    let dislikes = null;
+    let viewCount = null;
+    let rating = null;
+    const persisted = getLikesDislikesFromPersistedCache(validoUrl);
+    if (persisted && persisted.dislikes != null) {
+      dislikes = persisted.dislikes;
+      viewCount = persisted.viewCount ?? null;
+      rating = persisted.rating ?? null;
+    } else {
+      const urlShorts = `${apiDislikes}${validoUrl}`;
+      try {
+        const respuesta = await fetch(urlShorts);
+        const datosShort = await respuesta.json();
+        dislikes = Number(datosShort?.dislikes);
+        viewCount = Number(datosShort?.viewCount);
+        rating = Number(datosShort?.rating);
+        if (Number.isFinite(dislikes)) {
+          setLikesDislikesToPersistedCache(
+            validoUrl,
+            undefined,
+            dislikes,
+            Number.isFinite(viewCount) ? viewCount : undefined,
+            Number.isFinite(rating) && rating >= 0 && rating <= 5 ? rating : undefined
+          );
         }
+      } catch (error) {
+        console.log(error);
       }
-      if (dislikes != null) {
-        for (let i = 0; i < validoVentanaShort.length; i++) {
-          validoVentanaShort[i].textContent = `${FormatterNumber(dislikes, 0)}`;
-        }
-      }
-      if (__ytToolsRuntime.updateShortsViewsButton) __ytToolsRuntime.updateShortsViewsButton(validoUrl, viewCount);
-      if (__ytToolsRuntime.updateShortsRatingButton) __ytToolsRuntime.updateShortsRatingButton(validoUrl, rating);
     }
+    if (dislikes != null && validoVentanaShort) {
+      for (let i = 0; i < validoVentanaShort.length; i++) {
+        validoVentanaShort[i].textContent = `${FormatterNumber(dislikes, 0)}`;
+      }
+    }
+    if (__ytToolsRuntime.updateShortsViewsButton) __ytToolsRuntime.updateShortsViewsButton(validoUrl, viewCount);
+    if (__ytToolsRuntime.updateShortsRatingButton) __ytToolsRuntime.updateShortsRatingButton(validoUrl, rating);
+    if (__ytToolsRuntime.updateShortsDislikeButton) __ytToolsRuntime.updateShortsDislikeButton(validoUrl, dislikes);
   }
 
   // Url change in second load
@@ -2089,13 +2507,12 @@ export function runYoutubeTools() {
   let showDislikes = false;
 
   setInterval(() => {
-    const svgDislike = $e('.svg-dislike-ico'); // Check svg in dom
     const currUrl = window.location.href;
-    if (prevUrl !== undefined && currUrl !== prevUrl && !svgDislike && showDislikes) {
-      setTimeout(async() => {
-            await videoDislike();
-            await shortDislike();
-      },2000)
+    if (prevUrl !== undefined && currUrl !== prevUrl && showDislikes) {
+      setTimeout(async () => {
+        await videoDislike();
+        await shortDislike();
+      }, 1200);
     }
     prevUrl = currUrl;
   }, 1000);
@@ -3450,6 +3867,65 @@ a.icon-btn-mdcm {
         gap: 2px;
       }
 
+      /* Shorts action bar: compact so all buttons fit in the reel frame */
+      reel-action-bar-view-model .yt-tools-shorts-action,
+      .ytReelPlayerOverlayViewModelActionsContainer .yt-tools-shorts-action {
+        display: flex !important;
+        flex-direction: column;
+        align-items: center;
+        margin: 0 0 6px;
+        pointer-events: auto;
+        z-index: 2;
+      }
+      reel-action-bar-view-model .yt-tools-shorts-action__btn,
+      .ytReelPlayerOverlayViewModelActionsContainer .yt-tools-shorts-action__btn {
+        border-radius: 50% !important;
+        width: 36px !important;
+        height: 36px !important;
+        min-width: 36px !important;
+        padding: 0 !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        background: rgba(255, 255, 255, 0.1) !important;
+        color: #fff !important;
+        border: none !important;
+        cursor: pointer;
+        backdrop-filter: blur(8px);
+      }
+      reel-action-bar-view-model .yt-tools-shorts-action__icon,
+      .ytReelPlayerOverlayViewModelActionsContainer .yt-tools-shorts-action__icon {
+        display: inline-flex;
+        width: 18px;
+        height: 18px;
+      }
+      reel-action-bar-view-model .yt-tools-shorts-action__icon svg,
+      .ytReelPlayerOverlayViewModelActionsContainer .yt-tools-shorts-action__icon svg {
+        width: 18px;
+        height: 18px;
+        color: currentColor;
+      }
+      reel-action-bar-view-model .yt-tools-shorts-action__icon svg[fill="none"],
+      .ytReelPlayerOverlayViewModelActionsContainer .yt-tools-shorts-action__icon svg[fill="none"] {
+        fill: none !important;
+        stroke: currentColor;
+      }
+      reel-action-bar-view-model .yt-tools-shorts-action__label,
+      reel-action-bar-view-model .yt-tools-shorts-action__label [role="text"],
+      .ytReelPlayerOverlayViewModelActionsContainer .yt-tools-shorts-action__label,
+      .ytReelPlayerOverlayViewModelActionsContainer .yt-tools-shorts-action__label [role="text"] {
+        color: #fff !important;
+        opacity: 1 !important;
+        font-size: 11px !important;
+        line-height: 1.15 !important;
+        text-align: center !important;
+        margin-top: 3px !important;
+        max-width: 48px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
       /* Like vs dislike bar (under likes/dislikes) */
       #yt-like-dislike-bar-mdcm {
         height: 6px;
@@ -3516,8 +3992,181 @@ a.icon-btn-mdcm {
           transform: scale(1.1);
         }
 
+        .download-container.completed .progress-retry-btn {
+          right: calc(50% + 18px);
+        }
+
+        .download-container.completed .download-again-btn {
+          left: calc(50% + 18px);
+        }
+
         .download-container {
           position: relative;
+        }
+
+        .yt-download-history-panel {
+          margin-top: 10px;
+          background: rgba(255,255,255,0.06);
+          border: 1px solid rgba(255,255,255,0.12);
+          border-radius: 10px;
+          padding: 8px;
+          color: var(--text-custom-secondary, #ddd);
+        }
+        .yt-dl-history-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          margin-bottom: 8px;
+        }
+        .yt-dl-history-head strong {
+          color: var(--text-custom-primary, #fff);
+          font-size: 13px;
+        }
+        .yt-dl-history-clear {
+          border: 1px solid rgba(255,255,255,0.18);
+          background: transparent;
+          color: inherit;
+          border-radius: 999px;
+          padding: 2px 10px;
+          font-size: 11px;
+          cursor: pointer;
+        }
+        .yt-dl-history-clear:disabled {
+          opacity: 0.45;
+          cursor: default;
+        }
+        .yt-dl-history-empty {
+          font-size: 12px;
+          opacity: 0.8;
+          padding: 4px 2px 2px;
+        }
+        .yt-dl-history-list {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          max-height: 220px;
+          overflow: auto;
+        }
+        .yt-dl-history-item {
+          display: grid;
+          grid-template-columns: 42px 1fr auto;
+          gap: 8px;
+          align-items: center;
+          padding: 6px;
+          border-radius: 8px;
+          background: rgba(0,0,0,0.18);
+        }
+        .yt-dl-history-thumb {
+          width: 42px;
+          height: 42px;
+          border-radius: 6px;
+          object-fit: cover;
+          background: rgba(255,255,255,0.08);
+        }
+        .yt-dl-history-thumb--empty {
+          background: linear-gradient(135deg, rgba(255,255,255,0.12), rgba(255,255,255,0.04));
+        }
+        .yt-dl-history-title {
+          font-size: 12px;
+          color: var(--text-custom-primary, #fff);
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          max-width: 180px;
+        }
+        .yt-dl-history-sub {
+          font-size: 10px;
+          opacity: 0.75;
+          margin-top: 2px;
+        }
+        .yt-dl-history-open {
+          width: 28px;
+          height: 28px;
+          border: none;
+          border-radius: 50%;
+          background: rgba(34, 197, 94, 0.28);
+          color: #fff;
+          cursor: pointer;
+        }
+        .yt-dl-history-open:hover {
+          background: rgba(34, 197, 94, 0.45);
+        }
+
+        #yt-dl-tour {
+          position: fixed;
+          inset: 0;
+          z-index: 2147483000;
+          pointer-events: none;
+        }
+        .yt-dl-tour-backdrop {
+          position: fixed;
+          inset: 0;
+          background: rgba(0,0,0,0.45);
+          pointer-events: auto;
+        }
+        .yt-dl-tour-highlight {
+          position: fixed;
+          border: 2px solid #22c55e;
+          border-radius: 12px;
+          box-shadow: 0 0 0 9999px rgba(0,0,0,0.45);
+          pointer-events: none;
+          transition: top 0.15s ease, left 0.15s ease, width 0.15s ease, height 0.15s ease;
+          z-index: 1;
+        }
+        .yt-dl-tour-card {
+          position: fixed;
+          left: 50%;
+          bottom: 28px;
+          transform: translateX(-50%);
+          width: min(360px, calc(100vw - 24px));
+          background: #121212;
+          color: #fff;
+          border: 1px solid rgba(255,255,255,0.12);
+          border-radius: 14px;
+          padding: 14px 16px;
+          pointer-events: auto;
+          box-shadow: 0 16px 40px rgba(0,0,0,0.45);
+          z-index: 2;
+        }
+        .yt-dl-tour-step {
+          font-size: 11px;
+          opacity: 0.7;
+          margin-bottom: 4px;
+        }
+        .yt-dl-tour-title {
+          display: block;
+          font-size: 15px;
+          margin-bottom: 6px;
+        }
+        .yt-dl-tour-text {
+          margin: 0 0 12px;
+          font-size: 13px;
+          line-height: 1.4;
+          opacity: 0.9;
+        }
+        .yt-dl-tour-actions {
+          display: flex;
+          justify-content: flex-end;
+          gap: 8px;
+        }
+        .yt-dl-tour-skip,
+        .yt-dl-tour-next {
+          border: none;
+          border-radius: 999px;
+          padding: 7px 14px;
+          cursor: pointer;
+          font-size: 12px;
+        }
+        .yt-dl-tour-skip {
+          background: transparent;
+          color: #ddd;
+          border: 1px solid rgba(255,255,255,0.18);
+        }
+        .yt-dl-tour-next {
+          background: #22c55e;
+          color: #04140a;
+          font-weight: 700;
         }
 
         .download-actions {
@@ -3936,6 +4585,21 @@ a.icon-btn-mdcm {
   <path d="M10 10l4 4m0 -4l-4 4"></path>
 </svg>
 </button>
+<button title="Download history" type="button" id="yt-dl-history-toggle" class="botones_div">
+  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+    <path d="M12 8l0 4l2 2" />
+    <path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5" />
+  </svg>
+</button>
+<button title="Download help" type="button" id="yt-dl-tour-toggle" class="botones_div">
+  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+    <path d="M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" />
+    <path d="M12 17l0 .01" />
+    <path d="M12 13.5a1.5 1.5 0 0 1 1 -1.5a2.6 2.6 0 1 0 -3 -4" />
+  </svg>
+</button>
   `;
 
   const donwloadExternal = `
@@ -4053,6 +4717,7 @@ a.icon-btn-mdcm {
       <div id="yt-bookmarks-panel" class="yt-bookmarks-panel" style="display:none;"></div>
       <div id="yt-continue-watching-panel" class="yt-continue-watching-panel" style="display:none;"></div>
       <div id="yt-transcript-panel" class="yt-transcript-panel" style="display:none;"></div>
+      <div id="yt-download-history-panel" class="yt-download-history-panel" style="display:none;"></div>
       <div>
       </div>
     </form>
@@ -4557,7 +5222,7 @@ a.icon-btn-mdcm {
           </div>
           <div class="yt-version-chip">
             <div class="label">Script</div>
-            <div class="value">v2.5.1</div>
+            <div class="value">v2.5.7</div>
           </div>
         </div>
         <div class="yt-action-grid">
@@ -4761,7 +5426,7 @@ a.icon-btn-mdcm {
       <div class="popup-footer-versions">
         <span>Ext v2.0.0</span>
         <span>·</span>
-        <span>Script v2.5.1</span>
+        <span>Script v2.5.7</span>
       </div>
       <a href="https://github.com/DeveloperMDCM" target="_blank" rel="noreferrer">
         <i class="fa-brands fa-github"></i> DeveloperMDCM
@@ -6198,112 +6863,322 @@ a.icon-btn-mdcm {
       $e('video.video-stream.html5-main-video').pause();
     };
 
+    function shortsActionLabelSelector() {
+      return '.ytSpecButtonShapeWithLabelLabel [role="text"], .yt-spec-button-shape-with-label__label [role="text"], [role="text"]';
+    }
+
+    function setShortsActionLabel(wrap, text) {
+      if (!wrap) return;
+      const labelSpan = wrap.querySelector(shortsActionLabelSelector());
+      if (labelSpan) labelSpan.textContent = text;
+    }
+
     // Update the Shorts "views" button label (same bar as Classic). Call with viewCount from API/cache.
     function updateShortsViewsButton(videoId, viewCount) {
       const bar = $e('reel-action-bar-view-model');
       if (!bar) return;
-      const viewsWrap = bar.querySelector('[data-yt-tools-shorts-views]');
-      if (!viewsWrap) return;
-      const labelSpan = viewsWrap.querySelector('.yt-spec-button-shape-with-label__label span, [role="text"]');
-      if (!labelSpan) return;
-      labelSpan.textContent = Number.isFinite(viewCount) && viewCount >= 0 ? FormatterNumber(viewCount, 0) : '—';
+      setShortsActionLabel(
+        bar.querySelector('[data-yt-tools-shorts-views]'),
+        Number.isFinite(viewCount) && viewCount >= 0 ? FormatterNumber(viewCount, 0) : '—'
+      );
     }
 
     // Update the Shorts "rating" button label (rating 0–5 from API/cache, shown as e.g. "4.9").
     function updateShortsRatingButton(videoId, rating) {
       const bar = $e('reel-action-bar-view-model');
       if (!bar) return;
-      const ratingWrap = bar.querySelector('[data-yt-tools-shorts-rating]');
-      if (!ratingWrap) return;
-      const labelSpan = ratingWrap.querySelector('.yt-spec-button-shape-with-label__label span, [role="text"]');
-      if (!labelSpan) return;
-      labelSpan.textContent = (Number.isFinite(rating) && rating >= 0 && rating <= 5) ? rating.toFixed(1) : '—';
+      setShortsActionLabel(
+        bar.querySelector('[data-yt-tools-shorts-rating]'),
+        Number.isFinite(rating) && rating >= 0 && rating <= 5 ? rating.toFixed(1) : '—'
+      );
     }
 
-    // Build one YT-style button for the reel action bar (same structure as like/dislike/comments).
+    function updateShortsDislikeButton(videoId, dislikes) {
+      const bar = $e('reel-action-bar-view-model');
+      if (!bar) return;
+      setShortsActionLabel(
+        bar.querySelector('[data-yt-tools-shorts-dislike]'),
+        Number.isFinite(dislikes) && dislikes >= 0 ? FormatterNumber(dislikes, 0) : '—'
+      );
+    }
+
+    // Plain DOM button (never clone YT custom elements — that freezes Shorts).
     function createReelBarButton(opts) {
       const wrap = document.createElement('div');
-      wrap.className = 'button-view-model ytSpecButtonViewModelHost';
+      wrap.className = 'yt-tools-shorts-action';
       if (opts.dataAttr) wrap.setAttribute(opts.dataAttr, '1');
       wrap.innerHTML = `
-        <label class="yt-spec-button-shape-with-label">
-          <button type="button" class="yt-spec-button-shape-next yt-spec-button-shape-next--tonal yt-spec-button-shape-next--mono yt-spec-button-shape-next--size-l yt-spec-button-shape-next--icon-button yt-spec-button-shape-next--enable-backdrop-filter-experiment yt-spec-button-shape-next--enable-drop-shadow-experiment" title="${opts.title || ''}" aria-label="${opts.ariaLabel || ''}">
-            <div class="yt-spec-button-shape-next__icon" aria-hidden="true">
-              <span class="yt-icon-shape ytSpecIconShapeHost">${opts.iconSvg || ''}</span>
-            </div>
-          </button>
-          <div class="yt-spec-button-shape-with-label__label" aria-hidden="false">
-            <span class="yt-core-attributed-string yt-core-attributed-string--white-space-pre-wrap yt-core-attributed-string--text-alignment-center yt-core-attributed-string--word-wrapping" role="text">${opts.labelText || ''}</span>
-          </div>
-        </label>
+        <button type="button" class="yt-tools-shorts-action__btn" title="${opts.title || ''}" aria-label="${opts.ariaLabel || opts.title || ''}">
+          <span class="yt-tools-shorts-action__icon" aria-hidden="true">${opts.iconSvg || ''}</span>
+        </button>
+        <div class="yt-tools-shorts-action__label" aria-hidden="false">
+          <span role="text">${opts.labelText || ''}</span>
+        </div>
       `;
       const btn = wrap.querySelector('button');
-      if (opts.onclick) btn.addEventListener('click', opts.onclick);
+      if (btn && opts.onclick) {
+        btn.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          opts.onclick(event);
+        });
+      }
       return wrap;
     }
 
-    const eyeIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-eye"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6" /></svg>';
-    const classicIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-device-tv"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M3 9a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -9" /><path d="M16 3l-4 4l-4 -4" /></svg>';
+    const eyeIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6" /></svg>';
+    const classicIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M3 9a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -9" /><path d="M16 3l-4 4l-4 -4" /></svg>';
     const starIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>';
+    const dislikeIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" focusable="false" aria-hidden="true"><path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z"></path></svg>';
+    const downloadIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" /><path d="M7 11l5 5l5 -5" /><path d="M12 4l0 12" /></svg>';
+
+    async function downloadCurrentShortFromActionBar(buttonWrap) {
+      if (buttonWrap?.dataset.downloading === 'true') return;
+      const videoId = (document.location.pathname.split('/').filter(Boolean))[1];
+      if (!videoId) return;
+      const videoURL = `https://www.youtube.com/watch?v=${videoId}`;
+      const format = '720';
+      buttonWrap.dataset.downloading = 'true';
+      setShortsActionLabel(buttonWrap, '0%');
+
+      const headers = {
+        Accept: 'application/json, text/plain, */*',
+        Referer: 'https://en.loader.to/',
+        Origin: 'https://en.loader.to',
+        'X-Yt-Referer': 'https://en.loader.to/',
+        'X-Yt-Origin': 'https://en.loader.to',
+      };
+
+      const gmGetJson = (url, timeoutMs = 25000) =>
+        new Promise((resolve, reject) => {
+          const gmXhr =
+            typeof GM_xmlhttpRequest === 'function'
+              ? GM_xmlhttpRequest
+              : typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function'
+                ? GM.xmlHttpRequest.bind(GM)
+                : null;
+          if (!gmXhr) {
+            reject(new Error('GM_xmlhttpRequest unavailable'));
+            return;
+          }
+          gmXhr({
+            method: 'GET',
+            url,
+            timeout: timeoutMs,
+            anonymous: true,
+            headers,
+            onload: (res) => {
+              const status = Number(res.status) || 0;
+              if (status < 200 || status >= 300) {
+                reject(new Error(`HTTP ${status}`));
+                return;
+              }
+              try {
+                resolve(res.responseText ? JSON.parse(res.responseText) : {});
+              } catch (err) {
+                reject(err);
+              }
+            },
+            onerror: () => reject(new Error('Network error')),
+            ontimeout: () => reject(new Error('Request timeout')),
+          });
+        });
+
+      try {
+        let started = null;
+        let lastErr = null;
+        for (const base of DOWNLOAD_API_FALLBACK_BASES) {
+          try {
+            const url = new URL('/api/v2/download', base);
+            url.searchParams.set('format', format);
+            url.searchParams.set('url', videoURL);
+            url.searchParams.set('apikey', API_KEY_DEVELOPERMDCM);
+            url.searchParams.set('allow_extended_duration', '1');
+            const data = await gmGetJson(url.toString());
+            const progressUrl =
+              data?.progress_url ||
+              (data?.id ? new URL(`/api/progress?id=${encodeURIComponent(data.id)}`, base).toString() : '');
+            if (data?.success && progressUrl) {
+              started = { ...data, progress_url: progressUrl };
+              break;
+            }
+            lastErr = new Error(data?.message || data?.error_code || 'start failed');
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        if (!started?.progress_url) throw lastErr || new Error('Could not start short download');
+
+        for (let i = 0; i < 40; i++) {
+          const progressData = await gmGetJson(started.progress_url, 15000);
+          const raw = Number(progressData.progress) || 0;
+          setShortsActionLabel(buttonWrap, `${Math.min(100, Math.round(raw / 10))}%`);
+          if (raw >= 1000 && progressData.download_url) {
+            window.open(progressData.download_url);
+            setShortsActionLabel(buttonWrap, 'Listo');
+            try {
+              saveDownloadHistoryEntry({
+                title: progressData.title || progressData.info?.title || document.title,
+                thumbnail: progressData.thumbnail_url || progressData.info?.image || '',
+                format: progressData.full_format || format,
+                downloadUrl: String(progressData.download_url),
+                videoUrl: videoURL,
+                videoId,
+                at: Date.now(),
+              });
+            } catch (e) {}
+            setTimeout(() => setShortsActionLabel(buttonWrap, 'MP4'), 1800);
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+        throw new Error('timeout');
+      } catch (error) {
+        console.warn('Short download failed', error);
+        setShortsActionLabel(buttonWrap, 'Error');
+        setTimeout(() => setShortsActionLabel(buttonWrap, 'MP4'), 1800);
+      } finally {
+        buttonWrap.dataset.downloading = 'false';
+      }
+    }
+
+    function refreshShortsActionStats() {
+      const videoId = (document.location.pathname.split('/').filter(Boolean))[1];
+      if (!videoId) return;
+      if (__ytToolsRuntime.__shortsStatsVideoId === videoId) return;
+      __ytToolsRuntime.__shortsStatsVideoId = videoId;
+      const persisted = getLikesDislikesFromPersistedCache(videoId);
+      if (persisted && persisted.viewCount != null) updateShortsViewsButton(videoId, persisted.viewCount);
+      if (persisted && persisted.rating != null) updateShortsRatingButton(videoId, persisted.rating);
+      if (persisted && persisted.dislikes != null) updateShortsDislikeButton(videoId, persisted.dislikes);
+      else if (typeof shortDislike === 'function') {
+        shortDislike().catch(() => {});
+      }
+    }
 
     function insertReelBarButtons() {
       const isShortsPage = document.location.pathname.startsWith('/shorts');
       const bar = $e('reel-action-bar-view-model');
       if (!isShortsPage || !bar) {
-        document.querySelectorAll('[data-yt-tools-shorts-classic], [data-yt-tools-shorts-views], [data-yt-tools-shorts-rating]').forEach(el => el.remove());
+        document
+          .querySelectorAll(
+            '[data-yt-tools-shorts-classic], [data-yt-tools-shorts-views], [data-yt-tools-shorts-rating], [data-yt-tools-shorts-dislike], [data-yt-tools-shorts-download]'
+          )
+          .forEach((el) => el.remove());
+        __ytToolsRuntime.__shortsStatsVideoId = null;
         return;
       }
-      if (bar.querySelector('[data-yt-tools-shorts-classic]')) return;
 
-      const classicBtn = createReelBarButton({
-        dataAttr: 'data-yt-tools-shorts-classic',
-        title: 'Classic mode',
-        ariaLabel: 'Classic mode',
-        iconSvg: classicIconSvg,
-        labelText: 'Clásico',
-        onclick: redirectToClassic,
-      });
-      const viewsBtn = createReelBarButton({
-        dataAttr: 'data-yt-tools-shorts-views',
-        title: 'Vistas',
-        ariaLabel: 'Vistas',
-        iconSvg: eyeIconSvg,
-        labelText: '—',
-        onclick: function () {},
-      });
-      const ratingBtn = createReelBarButton({
-        dataAttr: 'data-yt-tools-shorts-rating',
-        title: 'Rating (likes/dislikes)',
-        ariaLabel: 'Rating',
-        iconSvg: starIconSvg,
-        labelText: '—',
-        onclick: function () {},
-      });
-
-      bar.insertBefore(ratingBtn, bar.firstChild);
-      bar.insertBefore(viewsBtn, bar.firstChild);
-      bar.insertBefore(classicBtn, bar.firstChild);
-
-      const videoId = (document.location.pathname.split('/').filter(Boolean))[1];
-      if (videoId) {
-        const persisted = getLikesDislikesFromPersistedCache(videoId);
-        if (persisted && persisted.viewCount != null) updateShortsViewsButton(videoId, persisted.viewCount);
-        if (persisted && persisted.rating != null) updateShortsRatingButton(videoId, persisted.rating);
-      }
       __ytToolsRuntime.updateShortsViewsButton = updateShortsViewsButton;
       __ytToolsRuntime.updateShortsRatingButton = updateShortsRatingButton;
+      __ytToolsRuntime.updateShortsDislikeButton = updateShortsDislikeButton;
+
+      // Already injected for this bar — do not touch DOM again (prevents freeze loops).
+      if (
+        bar.querySelector('[data-yt-tools-shorts-classic]') &&
+        bar.querySelector('[data-yt-tools-shorts-views]') &&
+        bar.querySelector('[data-yt-tools-shorts-rating]') &&
+        bar.querySelector('[data-yt-tools-shorts-dislike]') &&
+        bar.querySelector('[data-yt-tools-shorts-download]')
+      ) {
+        refreshShortsActionStats();
+        return;
+      }
+
+      const make = (attr, title, iconSvg, labelText, onclick) => {
+        const existing = bar.querySelector(`[${attr}]`);
+        if (existing) return existing;
+        return createReelBarButton({
+          dataAttr: attr,
+          title,
+          ariaLabel: title,
+          iconSvg,
+          labelText,
+          onclick: onclick || function () {},
+        });
+      };
+
+      const classicBtn = make(
+        'data-yt-tools-shorts-classic',
+        'Classic mode',
+        classicIconSvg,
+        'Clásico',
+        redirectToClassic
+      );
+      const viewsBtn = make('data-yt-tools-shorts-views', 'Vistas', eyeIconSvg, '—');
+      const ratingBtn = make(
+        'data-yt-tools-shorts-rating',
+        'Rating (likes/dislikes)',
+        starIconSvg,
+        '—'
+      );
+      const dislikeBtn = make('data-yt-tools-shorts-dislike', 'Dislikes', dislikeIconSvg, '—');
+      let downloadBtn = bar.querySelector('[data-yt-tools-shorts-download]');
+      if (!downloadBtn) {
+        downloadBtn = createReelBarButton({
+          dataAttr: 'data-yt-tools-shorts-download',
+          title: 'Download Short',
+          ariaLabel: 'Download Short',
+          iconSvg: downloadIconSvg,
+          labelText: 'MP4',
+          onclick: function () {
+            downloadCurrentShortFromActionBar(downloadBtn);
+          },
+        });
+      }
+
+      // Insert once, in order, without repeated reordering.
+      if (!classicBtn.isConnected) bar.insertBefore(classicBtn, bar.firstChild);
+      if (!viewsBtn.isConnected) classicBtn.after(viewsBtn);
+      if (!ratingBtn.isConnected) viewsBtn.after(ratingBtn);
+
+      const likeHost =
+        bar.querySelector('like-button-view-model') ||
+        bar.querySelector('.ytLikeButtonViewModelHost');
+      if (!dislikeBtn.isConnected) {
+        if (likeHost) likeHost.after(dislikeBtn);
+        else ratingBtn.after(dislikeBtn);
+      }
+      if (!downloadBtn.isConnected) {
+        const after = bar.querySelector('[data-yt-tools-shorts-dislike]') || likeHost || ratingBtn;
+        after.after(downloadBtn);
+      }
+
+      refreshShortsActionStats();
     }
 
     const insertButtons = () => {
-      insertReelBarButtons();
+      if (__ytToolsRuntime.__shortsInsertScheduled) return;
+      __ytToolsRuntime.__shortsInsertScheduled = true;
+      requestAnimationFrame(() => {
+        __ytToolsRuntime.__shortsInsertScheduled = false;
+        try {
+          insertReelBarButtons();
+        } catch (e) {
+          console.warn('insertReelBarButtons', e);
+        }
+        try {
+          addIcon();
+        } catch (e) {}
+      });
     };
 
   const observeDOM = () => {
       if (__ytToolsRuntime.shortsObserver) return;
-      const observer = new MutationObserver(() => {
+      const observer = new MutationObserver((mutations) => {
+          // Ignore mutations caused only by our own Shorts buttons.
+          const relevant = mutations.some((m) => {
+            const nodes = [...m.addedNodes, ...m.removedNodes];
+            if (!nodes.length) return true;
+            return nodes.some((node) => {
+              if (!(node instanceof Element)) return false;
+              if (node.classList?.contains('yt-tools-shorts-action')) return false;
+              if (node.closest?.('.yt-tools-shorts-action')) return false;
+              return true;
+            });
+          });
+          if (!relevant) return;
           insertButtons();
-          addIcon();
-          // obs.disconnect();
       });
       observer.observe(document.body, {
           childList: true,
@@ -6869,6 +7744,25 @@ a.icon-btn-mdcm {
       const target = e.target;
       if (!(target instanceof Element)) return;
 
+      if (target.closest('#yt-dl-history-toggle')) {
+        openDownloadHistoryPanel();
+        return;
+      }
+      if (target.closest('#yt-dl-tour-toggle')) {
+        startDownloadTour();
+        return;
+      }
+      if (target.closest('.yt-dl-history-clear')) {
+        clearDownloadHistory();
+        return;
+      }
+      const historyOpen = target.closest('.yt-dl-history-open');
+      if (historyOpen) {
+        const url = historyOpen.getAttribute('data-url');
+        if (url) window.open(url);
+        return;
+      }
+
       const clicked =
         target.closest('.download-btn') ||
         target.closest('.retry-btn') ||
@@ -6893,11 +7787,17 @@ a.icon-btn-mdcm {
         container.dataset.downloading = 'false';
         container.dataset.urlOpened = 'false';
         container.dataset.lastDownloadUrl = '';
+        container.classList.remove('completed');
         container.querySelector?.('.download-again-btn')?.style && (container.querySelector('.download-again-btn').style.display = 'none');
       }
       startDownloadVideoOrAudio(quality, container);
     });
   }
+
+  try {
+    renderDownloadHistoryPanel();
+    maybeShowDownloadTourOnce();
+  } catch (e) {}
 
 
 
@@ -7296,7 +8196,7 @@ a.icon-btn-mdcm {
 
   console.log(
     '%cYoutube Tools Extension NEW UI\n' +
-      '%cRun %c(v2.5.1)\n' +
+      '%cRun %c(v2.5.7)\n' +
       'By: DeveloperMDCM.',
     HEADER_STYLE,
     CODE_STYLE,

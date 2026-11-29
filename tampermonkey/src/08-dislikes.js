@@ -74,14 +74,15 @@
   function getLikesFromDom() {
     // Try grab visible like count (YouTube UI varies a lot)
     const likeBtn =
-      $e('#top-level-buttons-computed like-button-view-model button-view-model button') ||
       $e('#top-level-buttons-computed like-button-view-model button') ||
-      $e('#top-level-buttons-computed ytd-toggle-button-renderer:nth-child(1)') ||
-      $e('segmented-like-dislike-button-view-model like-button-view-model');
+      $e('segmented-like-dislike-button-view-model like-button-view-model button') ||
+      $e('like-button-view-model button.ytSpecButtonShapeNextHost') ||
+      $e('#top-level-buttons-computed ytd-toggle-button-renderer:nth-child(1)');
     if (!likeBtn) return null;
 
     // Prefer visible counter first; aria-label can include locale thousands separators (17.606) that are ambiguous.
     const candidates = [
+      likeBtn.querySelector?.('.ytSpecButtonShapeNextButtonTextContent')?.textContent,
       likeBtn.querySelector?.('.yt-spec-button-shape-next__button-text-content')?.textContent,
       likeBtn.textContent,
       likeBtn.getAttribute?.('aria-label'),
@@ -92,6 +93,57 @@
       if (n != null) return n;
     }
     return null;
+  }
+
+  function getWatchDislikeButton() {
+    return (
+      $e('#top-level-buttons-computed dislike-button-view-model button') ||
+      $e('segmented-like-dislike-button-view-model dislike-button-view-model button') ||
+      $e('.ytSegmentedLikeDislikeButtonViewModelSegmentedButtonsWrapper dislike-button-view-model button') ||
+      $e('dislike-button-view-model button.ytSpecButtonShapeNextHost') ||
+      $e('dislike-button-view-model button')
+    );
+  }
+
+  // Inject count like the native like button (text next to icon) — never replace button HTML.
+  function setWatchDislikeCount(dislikes) {
+    const btn = getWatchDislikeButton();
+    if (!btn) return false;
+
+    btn.classList.remove(
+      'ytSpecButtonShapeNextIconButton',
+      'yt-spec-button-shape-next--icon-button'
+    );
+    if (
+      !btn.classList.contains('ytSpecButtonShapeNextIconLeading') &&
+      !btn.classList.contains('yt-spec-button-shape-next--icon-leading')
+    ) {
+      btn.classList.add('ytSpecButtonShapeNextIconLeading');
+    }
+
+    let textEl =
+      btn.querySelector('[data-yt-tools-dislike-count]') ||
+      btn.querySelector('.ytSpecButtonShapeNextButtonTextContent') ||
+      btn.querySelector('.yt-spec-button-shape-next__button-text-content');
+
+    if (!textEl) {
+      textEl = document.createElement('div');
+      textEl.className =
+        'ytSpecButtonShapeNextButtonTextContent ytSpecButtonShapeNextElevatedContent';
+      textEl.setAttribute('data-yt-tools-dislike-count', '1');
+      const icon =
+        btn.querySelector('.ytSpecButtonShapeNextIcon') ||
+        btn.querySelector('.yt-spec-button-shape-next__icon');
+      const light = btn.querySelector('yt-light-shape');
+      if (icon) icon.after(textEl);
+      else if (light) light.before(textEl);
+      else btn.appendChild(textEl);
+    } else {
+      textEl.setAttribute('data-yt-tools-dislike-count', '1');
+    }
+
+    textEl.textContent = FormatterNumber(dislikes, 0);
+    return true;
   }
 
   function updateLikeDislikeBar(likes, dislikes) {
@@ -168,87 +220,104 @@
 
 //   Dislikes video
   async function videoDislike() {
+    if (!document.location.href.includes('youtube.com/watch')) return;
 
-    validoUrl = document.location.href;
+    validoUrl = paramsVideoURL();
+    if (!validoUrl) return;
 
-    const validoVentana = $e('#below > ytd-watch-metadata > div');
-    if (validoVentana != undefined && document.location.href.split('?v=')[0].includes('youtube.com/watch')) {
-        validoUrl = paramsVideoURL();
-        let dislikes = null;
-        const persisted = getLikesDislikesFromPersistedCache(validoUrl);
-        if (persisted && persisted.dislikes != null) {
-          dislikes = persisted.dislikes;
+    let dislikes = null;
+    const persisted = getLikesDislikesFromPersistedCache(validoUrl);
+    if (persisted && persisted.dislikes != null) {
+      dislikes = persisted.dislikes;
+    } else {
+      try {
+        const respuesta = await fetch(`${apiDislikes}${validoUrl}`);
+        const datosShort = await respuesta.json();
+        dislikes = Number(datosShort?.dislikes);
+        if (Number.isFinite(dislikes)) {
+          const likes = getLikesFromDom();
+          const viewCount = Number(datosShort?.viewCount);
+          const rating = Number(datosShort?.rating);
+          setLikesDislikesToPersistedCache(
+            validoUrl,
+            likes != null ? likes : undefined,
+            dislikes,
+            Number.isFinite(viewCount) ? viewCount : undefined,
+            Number.isFinite(rating) && rating >= 0 && rating <= 5 ? rating : undefined
+          );
         } else {
-          const urlShorts = `${apiDislikes}${validoUrl}`;
-          try {
-            const respuesta = await fetch(urlShorts);
-            const datosShort = await respuesta.json();
-            dislikes = Number(datosShort?.dislikes);
-            if (Number.isFinite(dislikes)) {
-              const likes = getLikesFromDom();
-              const viewCount = Number(datosShort?.viewCount);
-              const rating = Number(datosShort?.rating);
-              setLikesDislikesToPersistedCache(validoUrl, likes != null ? likes : undefined, dislikes, Number.isFinite(viewCount) ? viewCount : undefined, (Number.isFinite(rating) && rating >= 0 && rating <= 5) ? rating : undefined);
-            }
-          } catch (error) {
-            console.log(error);
-          }
+          dislikes = null;
         }
-        if (dislikes != null) {
-          const dislikes_content = $e('#top-level-buttons-computed > segmented-like-dislike-button-view-model > yt-smartimation > div > div > dislike-button-view-model > toggle-button-view-model > button-view-model > button');
-          if (dislikes_content !== undefined) {
-            dislikes_content.style = 'width: 90px';
-            dislikes_content.innerHTML = `
-              <svg class="svg-dislike-icon" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M7 13v-8a1 1 0 0 0 -1 -1h-2a1 1 0 0 0 -1 1v7a1 1 0 0 0 1 1h3a4 4 0 0 1 4 4v1a2 2 0 0 0 4 0v-5h3a2 2 0 0 0 2 -2l-1 -5a2 3 0 0 0 -2 -2h-7a3 3 0 0 0 -3 3" /></svg>
-              ${FormatterNumber(dislikes, 0)}`;
-          }
-          __ytToolsRuntime.dislikesCache = { videoId: validoUrl, dislikes, ts: Date.now() };
-          try {
-            const st = JSON.parse(GM_getValue('ytSettingsMDCM', '{}'));
-            scheduleLikeBarUpdate(st, 5);
-          } catch (e) {}
-        }
+      } catch (error) {
+        console.log(error);
+        dislikes = null;
+      }
     }
+
+    if (dislikes == null || !Number.isFinite(dislikes)) return;
+
+    // Retry a few times — YT often mounts the segmented buttons late.
+    const paint = (attempt = 0) => {
+      if (setWatchDislikeCount(dislikes)) {
+        __ytToolsRuntime.dislikesCache = { videoId: validoUrl, dislikes, ts: Date.now() };
+        try {
+          const st = JSON.parse(GM_getValue('ytSettingsMDCM', '{}'));
+          scheduleLikeBarUpdate(st, 5);
+        } catch (e) {}
+        return;
+      }
+      if (attempt < 6) setTimeout(() => paint(attempt + 1), 400);
+    };
+    paint(0);
   }
 
   // dislikes shorts + views button (viewCount from Return YouTube Dislike API)
   async function shortDislike() {
-    validoUrl = document.location.href;
+    if (document.location.href.split('/')[3] !== 'shorts') return;
+    validoUrl = document.location.href.split('/')[4];
+    if (!validoUrl) return;
+
     const validoVentanaShort = $m(
       "#button-bar > reel-action-bar-view-model > dislike-button-view-model > toggle-button-view-model > button-view-model > label > div > span"
     );
-    
-    if (validoVentanaShort != undefined && document.location.href.split('/')[3] === 'shorts') {
-      validoUrl = document.location.href.split('/')[4];
-      let dislikes = null;
-      let viewCount = null;
-      let rating = null;
-      const persisted = getLikesDislikesFromPersistedCache(validoUrl);
-      if (persisted && persisted.dislikes != null) {
-        dislikes = persisted.dislikes;
-        viewCount = persisted.viewCount ?? null;
-        rating = persisted.rating ?? null;
-      } else {
-        const urlShorts = `${apiDislikes}${validoUrl}`;
-        try {
-          const respuesta = await fetch(urlShorts);
-          const datosShort = await respuesta.json();
-          dislikes = Number(datosShort?.dislikes);
-          viewCount = Number(datosShort?.viewCount);
-          rating = Number(datosShort?.rating);
-          if (Number.isFinite(dislikes)) setLikesDislikesToPersistedCache(validoUrl, undefined, dislikes, Number.isFinite(viewCount) ? viewCount : undefined, (Number.isFinite(rating) && rating >= 0 && rating <= 5) ? rating : undefined);
-        } catch (error) {
-          console.log(error);
+
+    let dislikes = null;
+    let viewCount = null;
+    let rating = null;
+    const persisted = getLikesDislikesFromPersistedCache(validoUrl);
+    if (persisted && persisted.dislikes != null) {
+      dislikes = persisted.dislikes;
+      viewCount = persisted.viewCount ?? null;
+      rating = persisted.rating ?? null;
+    } else {
+      const urlShorts = `${apiDislikes}${validoUrl}`;
+      try {
+        const respuesta = await fetch(urlShorts);
+        const datosShort = await respuesta.json();
+        dislikes = Number(datosShort?.dislikes);
+        viewCount = Number(datosShort?.viewCount);
+        rating = Number(datosShort?.rating);
+        if (Number.isFinite(dislikes)) {
+          setLikesDislikesToPersistedCache(
+            validoUrl,
+            undefined,
+            dislikes,
+            Number.isFinite(viewCount) ? viewCount : undefined,
+            Number.isFinite(rating) && rating >= 0 && rating <= 5 ? rating : undefined
+          );
         }
+      } catch (error) {
+        console.log(error);
       }
-      if (dislikes != null) {
-        for (let i = 0; i < validoVentanaShort.length; i++) {
-          validoVentanaShort[i].textContent = `${FormatterNumber(dislikes, 0)}`;
-        }
-      }
-      if (__ytToolsRuntime.updateShortsViewsButton) __ytToolsRuntime.updateShortsViewsButton(validoUrl, viewCount);
-      if (__ytToolsRuntime.updateShortsRatingButton) __ytToolsRuntime.updateShortsRatingButton(validoUrl, rating);
     }
+    if (dislikes != null && validoVentanaShort) {
+      for (let i = 0; i < validoVentanaShort.length; i++) {
+        validoVentanaShort[i].textContent = `${FormatterNumber(dislikes, 0)}`;
+      }
+    }
+    if (__ytToolsRuntime.updateShortsViewsButton) __ytToolsRuntime.updateShortsViewsButton(validoUrl, viewCount);
+    if (__ytToolsRuntime.updateShortsRatingButton) __ytToolsRuntime.updateShortsRatingButton(validoUrl, rating);
+    if (__ytToolsRuntime.updateShortsDislikeButton) __ytToolsRuntime.updateShortsDislikeButton(validoUrl, dislikes);
   }
 
   // Url change in second load
@@ -256,13 +325,12 @@
   let showDislikes = false;
 
   setInterval(() => {
-    const svgDislike = $e('.svg-dislike-ico'); // Check svg in dom
     const currUrl = window.location.href;
-    if (prevUrl !== undefined && currUrl !== prevUrl && !svgDislike && showDislikes) {
-      setTimeout(async() => {
-            await videoDislike();
-            await shortDislike();
-      },2000)
+    if (prevUrl !== undefined && currUrl !== prevUrl && showDislikes) {
+      setTimeout(async () => {
+        await videoDislike();
+        await shortDislike();
+      }, 1200);
     }
     prevUrl = currUrl;
   }, 1000);

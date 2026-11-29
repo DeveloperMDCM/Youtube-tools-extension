@@ -108,6 +108,21 @@
   <path d="M10 10l4 4m0 -4l-4 4"></path>
 </svg>
 </button>
+<button title="Download history" type="button" id="yt-dl-history-toggle" class="botones_div">
+  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+    <path d="M12 8l0 4l2 2" />
+    <path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5" />
+  </svg>
+</button>
+<button title="Download help" type="button" id="yt-dl-tour-toggle" class="botones_div">
+  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+    <path d="M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" />
+    <path d="M12 17l0 .01" />
+    <path d="M12 13.5a1.5 1.5 0 0 1 1 -1.5a2.6 2.6 0 1 0 -3 -4" />
+  </svg>
+</button>
   `;
 
   const donwloadExternal = `
@@ -225,6 +240,7 @@
       <div id="yt-bookmarks-panel" class="yt-bookmarks-panel" style="display:none;"></div>
       <div id="yt-continue-watching-panel" class="yt-continue-watching-panel" style="display:none;"></div>
       <div id="yt-transcript-panel" class="yt-transcript-panel" style="display:none;"></div>
+      <div id="yt-download-history-panel" class="yt-download-history-panel" style="display:none;"></div>
       <div>
       </div>
     </form>

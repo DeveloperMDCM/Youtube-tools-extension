@@ -75,7 +75,7 @@
 // @description:en Youtube Tools All in one local Download mp4, MP3 HIGT QUALITY
 // @description Youtube Tools All in one local Download mp4, MP3 HIGT QUALITY
 // @homepage     https://github.com/DeveloperMDCM/
-// @version      2.5.1
+// @version      2.5.7
 // @author       DeveloperMDCM
 // @match        *://www.youtube.com/*
 // @exclude      *://music.youtube.com/*
@@ -89,6 +89,8 @@
 // @grant        unsafeWindow
 // @run-at       document-end
 // @grant        GM_registerMenuCommand
+// @connect      en.loader.to
+// @connect      loader.to
 // @connect      p.savenow.to
 // @connect      savenow.to
 // @connect      p.lbserver.xyz

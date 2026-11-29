@@ -1407,112 +1407,322 @@
       $e('video.video-stream.html5-main-video').pause();
     };
 
+    function shortsActionLabelSelector() {
+      return '.ytSpecButtonShapeWithLabelLabel [role="text"], .yt-spec-button-shape-with-label__label [role="text"], [role="text"]';
+    }
+
+    function setShortsActionLabel(wrap, text) {
+      if (!wrap) return;
+      const labelSpan = wrap.querySelector(shortsActionLabelSelector());
+      if (labelSpan) labelSpan.textContent = text;
+    }
+
     // Update the Shorts "views" button label (same bar as Classic). Call with viewCount from API/cache.
     function updateShortsViewsButton(videoId, viewCount) {
       const bar = $e('reel-action-bar-view-model');
       if (!bar) return;
-      const viewsWrap = bar.querySelector('[data-yt-tools-shorts-views]');
-      if (!viewsWrap) return;
-      const labelSpan = viewsWrap.querySelector('.yt-spec-button-shape-with-label__label span, [role="text"]');
-      if (!labelSpan) return;
-      labelSpan.textContent = Number.isFinite(viewCount) && viewCount >= 0 ? FormatterNumber(viewCount, 0) : '—';
+      setShortsActionLabel(
+        bar.querySelector('[data-yt-tools-shorts-views]'),
+        Number.isFinite(viewCount) && viewCount >= 0 ? FormatterNumber(viewCount, 0) : '—'
+      );
     }
 
     // Update the Shorts "rating" button label (rating 0–5 from API/cache, shown as e.g. "4.9").
     function updateShortsRatingButton(videoId, rating) {
       const bar = $e('reel-action-bar-view-model');
       if (!bar) return;
-      const ratingWrap = bar.querySelector('[data-yt-tools-shorts-rating]');
-      if (!ratingWrap) return;
-      const labelSpan = ratingWrap.querySelector('.yt-spec-button-shape-with-label__label span, [role="text"]');
-      if (!labelSpan) return;
-      labelSpan.textContent = (Number.isFinite(rating) && rating >= 0 && rating <= 5) ? rating.toFixed(1) : '—';
+      setShortsActionLabel(
+        bar.querySelector('[data-yt-tools-shorts-rating]'),
+        Number.isFinite(rating) && rating >= 0 && rating <= 5 ? rating.toFixed(1) : '—'
+      );
     }
 
-    // Build one YT-style button for the reel action bar (same structure as like/dislike/comments).
+    function updateShortsDislikeButton(videoId, dislikes) {
+      const bar = $e('reel-action-bar-view-model');
+      if (!bar) return;
+      setShortsActionLabel(
+        bar.querySelector('[data-yt-tools-shorts-dislike]'),
+        Number.isFinite(dislikes) && dislikes >= 0 ? FormatterNumber(dislikes, 0) : '—'
+      );
+    }
+
+    // Plain DOM button (never clone YT custom elements — that freezes Shorts).
     function createReelBarButton(opts) {
       const wrap = document.createElement('div');
-      wrap.className = 'button-view-model ytSpecButtonViewModelHost';
+      wrap.className = 'yt-tools-shorts-action';
       if (opts.dataAttr) wrap.setAttribute(opts.dataAttr, '1');
       wrap.innerHTML = `
-        <label class="yt-spec-button-shape-with-label">
-          <button type="button" class="yt-spec-button-shape-next yt-spec-button-shape-next--tonal yt-spec-button-shape-next--mono yt-spec-button-shape-next--size-l yt-spec-button-shape-next--icon-button yt-spec-button-shape-next--enable-backdrop-filter-experiment yt-spec-button-shape-next--enable-drop-shadow-experiment" title="${opts.title || ''}" aria-label="${opts.ariaLabel || ''}">
-            <div class="yt-spec-button-shape-next__icon" aria-hidden="true">
-              <span class="yt-icon-shape ytSpecIconShapeHost">${opts.iconSvg || ''}</span>
-            </div>
-          </button>
-          <div class="yt-spec-button-shape-with-label__label" aria-hidden="false">
-            <span class="yt-core-attributed-string yt-core-attributed-string--white-space-pre-wrap yt-core-attributed-string--text-alignment-center yt-core-attributed-string--word-wrapping" role="text">${opts.labelText || ''}</span>
-          </div>
-        </label>
+        <button type="button" class="yt-tools-shorts-action__btn" title="${opts.title || ''}" aria-label="${opts.ariaLabel || opts.title || ''}">
+          <span class="yt-tools-shorts-action__icon" aria-hidden="true">${opts.iconSvg || ''}</span>
+        </button>
+        <div class="yt-tools-shorts-action__label" aria-hidden="false">
+          <span role="text">${opts.labelText || ''}</span>
+        </div>
       `;
       const btn = wrap.querySelector('button');
-      if (opts.onclick) btn.addEventListener('click', opts.onclick);
+      if (btn && opts.onclick) {
+        btn.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          opts.onclick(event);
+        });
+      }
       return wrap;
     }
 
-    const eyeIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-eye"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6" /></svg>';
-    const classicIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-device-tv"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M3 9a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -9" /><path d="M16 3l-4 4l-4 -4" /></svg>';
+    const eyeIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6" /></svg>';
+    const classicIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M3 9a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -9" /><path d="M16 3l-4 4l-4 -4" /></svg>';
     const starIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>';
+    const dislikeIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" focusable="false" aria-hidden="true"><path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z"></path></svg>';
+    const downloadIconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" /><path d="M7 11l5 5l5 -5" /><path d="M12 4l0 12" /></svg>';
+
+    async function downloadCurrentShortFromActionBar(buttonWrap) {
+      if (buttonWrap?.dataset.downloading === 'true') return;
+      const videoId = (document.location.pathname.split('/').filter(Boolean))[1];
+      if (!videoId) return;
+      const videoURL = `https://www.youtube.com/watch?v=${videoId}`;
+      const format = '720';
+      buttonWrap.dataset.downloading = 'true';
+      setShortsActionLabel(buttonWrap, '0%');
+
+      const headers = {
+        Accept: 'application/json, text/plain, */*',
+        Referer: 'https://en.loader.to/',
+        Origin: 'https://en.loader.to',
+        'X-Yt-Referer': 'https://en.loader.to/',
+        'X-Yt-Origin': 'https://en.loader.to',
+      };
+
+      const gmGetJson = (url, timeoutMs = 25000) =>
+        new Promise((resolve, reject) => {
+          const gmXhr =
+            typeof GM_xmlhttpRequest === 'function'
+              ? GM_xmlhttpRequest
+              : typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function'
+                ? GM.xmlHttpRequest.bind(GM)
+                : null;
+          if (!gmXhr) {
+            reject(new Error('GM_xmlhttpRequest unavailable'));
+            return;
+          }
+          gmXhr({
+            method: 'GET',
+            url,
+            timeout: timeoutMs,
+            anonymous: true,
+            headers,
+            onload: (res) => {
+              const status = Number(res.status) || 0;
+              if (status < 200 || status >= 300) {
+                reject(new Error(`HTTP ${status}`));
+                return;
+              }
+              try {
+                resolve(res.responseText ? JSON.parse(res.responseText) : {});
+              } catch (err) {
+                reject(err);
+              }
+            },
+            onerror: () => reject(new Error('Network error')),
+            ontimeout: () => reject(new Error('Request timeout')),
+          });
+        });
+
+      try {
+        let started = null;
+        let lastErr = null;
+        for (const base of DOWNLOAD_API_FALLBACK_BASES) {
+          try {
+            const url = new URL('/api/v2/download', base);
+            url.searchParams.set('format', format);
+            url.searchParams.set('url', videoURL);
+            url.searchParams.set('apikey', API_KEY_DEVELOPERMDCM);
+            url.searchParams.set('allow_extended_duration', '1');
+            const data = await gmGetJson(url.toString());
+            const progressUrl =
+              data?.progress_url ||
+              (data?.id ? new URL(`/api/progress?id=${encodeURIComponent(data.id)}`, base).toString() : '');
+            if (data?.success && progressUrl) {
+              started = { ...data, progress_url: progressUrl };
+              break;
+            }
+            lastErr = new Error(data?.message || data?.error_code || 'start failed');
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        if (!started?.progress_url) throw lastErr || new Error('Could not start short download');
+
+        for (let i = 0; i < 40; i++) {
+          const progressData = await gmGetJson(started.progress_url, 15000);
+          const raw = Number(progressData.progress) || 0;
+          setShortsActionLabel(buttonWrap, `${Math.min(100, Math.round(raw / 10))}%`);
+          if (raw >= 1000 && progressData.download_url) {
+            window.open(progressData.download_url);
+            setShortsActionLabel(buttonWrap, 'Listo');
+            try {
+              saveDownloadHistoryEntry({
+                title: progressData.title || progressData.info?.title || document.title,
+                thumbnail: progressData.thumbnail_url || progressData.info?.image || '',
+                format: progressData.full_format || format,
+                downloadUrl: String(progressData.download_url),
+                videoUrl: videoURL,
+                videoId,
+                at: Date.now(),
+              });
+            } catch (e) {}
+            setTimeout(() => setShortsActionLabel(buttonWrap, 'MP4'), 1800);
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+        throw new Error('timeout');
+      } catch (error) {
+        console.warn('Short download failed', error);
+        setShortsActionLabel(buttonWrap, 'Error');
+        setTimeout(() => setShortsActionLabel(buttonWrap, 'MP4'), 1800);
+      } finally {
+        buttonWrap.dataset.downloading = 'false';
+      }
+    }
+
+    function refreshShortsActionStats() {
+      const videoId = (document.location.pathname.split('/').filter(Boolean))[1];
+      if (!videoId) return;
+      if (__ytToolsRuntime.__shortsStatsVideoId === videoId) return;
+      __ytToolsRuntime.__shortsStatsVideoId = videoId;
+      const persisted = getLikesDislikesFromPersistedCache(videoId);
+      if (persisted && persisted.viewCount != null) updateShortsViewsButton(videoId, persisted.viewCount);
+      if (persisted && persisted.rating != null) updateShortsRatingButton(videoId, persisted.rating);
+      if (persisted && persisted.dislikes != null) updateShortsDislikeButton(videoId, persisted.dislikes);
+      else if (typeof shortDislike === 'function') {
+        shortDislike().catch(() => {});
+      }
+    }
 
     function insertReelBarButtons() {
       const isShortsPage = document.location.pathname.startsWith('/shorts');
       const bar = $e('reel-action-bar-view-model');
       if (!isShortsPage || !bar) {
-        document.querySelectorAll('[data-yt-tools-shorts-classic], [data-yt-tools-shorts-views], [data-yt-tools-shorts-rating]').forEach(el => el.remove());
+        document
+          .querySelectorAll(
+            '[data-yt-tools-shorts-classic], [data-yt-tools-shorts-views], [data-yt-tools-shorts-rating], [data-yt-tools-shorts-dislike], [data-yt-tools-shorts-download]'
+          )
+          .forEach((el) => el.remove());
+        __ytToolsRuntime.__shortsStatsVideoId = null;
         return;
       }
-      if (bar.querySelector('[data-yt-tools-shorts-classic]')) return;
 
-      const classicBtn = createReelBarButton({
-        dataAttr: 'data-yt-tools-shorts-classic',
-        title: 'Classic mode',
-        ariaLabel: 'Classic mode',
-        iconSvg: classicIconSvg,
-        labelText: 'Clásico',
-        onclick: redirectToClassic,
-      });
-      const viewsBtn = createReelBarButton({
-        dataAttr: 'data-yt-tools-shorts-views',
-        title: 'Vistas',
-        ariaLabel: 'Vistas',
-        iconSvg: eyeIconSvg,
-        labelText: '—',
-        onclick: function () {},
-      });
-      const ratingBtn = createReelBarButton({
-        dataAttr: 'data-yt-tools-shorts-rating',
-        title: 'Rating (likes/dislikes)',
-        ariaLabel: 'Rating',
-        iconSvg: starIconSvg,
-        labelText: '—',
-        onclick: function () {},
-      });
-
-      bar.insertBefore(ratingBtn, bar.firstChild);
-      bar.insertBefore(viewsBtn, bar.firstChild);
-      bar.insertBefore(classicBtn, bar.firstChild);
-
-      const videoId = (document.location.pathname.split('/').filter(Boolean))[1];
-      if (videoId) {
-        const persisted = getLikesDislikesFromPersistedCache(videoId);
-        if (persisted && persisted.viewCount != null) updateShortsViewsButton(videoId, persisted.viewCount);
-        if (persisted && persisted.rating != null) updateShortsRatingButton(videoId, persisted.rating);
-      }
       __ytToolsRuntime.updateShortsViewsButton = updateShortsViewsButton;
       __ytToolsRuntime.updateShortsRatingButton = updateShortsRatingButton;
+      __ytToolsRuntime.updateShortsDislikeButton = updateShortsDislikeButton;
+
+      // Already injected for this bar — do not touch DOM again (prevents freeze loops).
+      if (
+        bar.querySelector('[data-yt-tools-shorts-classic]') &&
+        bar.querySelector('[data-yt-tools-shorts-views]') &&
+        bar.querySelector('[data-yt-tools-shorts-rating]') &&
+        bar.querySelector('[data-yt-tools-shorts-dislike]') &&
+        bar.querySelector('[data-yt-tools-shorts-download]')
+      ) {
+        refreshShortsActionStats();
+        return;
+      }
+
+      const make = (attr, title, iconSvg, labelText, onclick) => {
+        const existing = bar.querySelector(`[${attr}]`);
+        if (existing) return existing;
+        return createReelBarButton({
+          dataAttr: attr,
+          title,
+          ariaLabel: title,
+          iconSvg,
+          labelText,
+          onclick: onclick || function () {},
+        });
+      };
+
+      const classicBtn = make(
+        'data-yt-tools-shorts-classic',
+        'Classic mode',
+        classicIconSvg,
+        'Clásico',
+        redirectToClassic
+      );
+      const viewsBtn = make('data-yt-tools-shorts-views', 'Vistas', eyeIconSvg, '—');
+      const ratingBtn = make(
+        'data-yt-tools-shorts-rating',
+        'Rating (likes/dislikes)',
+        starIconSvg,
+        '—'
+      );
+      const dislikeBtn = make('data-yt-tools-shorts-dislike', 'Dislikes', dislikeIconSvg, '—');
+      let downloadBtn = bar.querySelector('[data-yt-tools-shorts-download]');
+      if (!downloadBtn) {
+        downloadBtn = createReelBarButton({
+          dataAttr: 'data-yt-tools-shorts-download',
+          title: 'Download Short',
+          ariaLabel: 'Download Short',
+          iconSvg: downloadIconSvg,
+          labelText: 'MP4',
+          onclick: function () {
+            downloadCurrentShortFromActionBar(downloadBtn);
+          },
+        });
+      }
+
+      // Insert once, in order, without repeated reordering.
+      if (!classicBtn.isConnected) bar.insertBefore(classicBtn, bar.firstChild);
+      if (!viewsBtn.isConnected) classicBtn.after(viewsBtn);
+      if (!ratingBtn.isConnected) viewsBtn.after(ratingBtn);
+
+      const likeHost =
+        bar.querySelector('like-button-view-model') ||
+        bar.querySelector('.ytLikeButtonViewModelHost');
+      if (!dislikeBtn.isConnected) {
+        if (likeHost) likeHost.after(dislikeBtn);
+        else ratingBtn.after(dislikeBtn);
+      }
+      if (!downloadBtn.isConnected) {
+        const after = bar.querySelector('[data-yt-tools-shorts-dislike]') || likeHost || ratingBtn;
+        after.after(downloadBtn);
+      }
+
+      refreshShortsActionStats();
     }
 
     const insertButtons = () => {
-      insertReelBarButtons();
+      if (__ytToolsRuntime.__shortsInsertScheduled) return;
+      __ytToolsRuntime.__shortsInsertScheduled = true;
+      requestAnimationFrame(() => {
+        __ytToolsRuntime.__shortsInsertScheduled = false;
+        try {
+          insertReelBarButtons();
+        } catch (e) {
+          console.warn('insertReelBarButtons', e);
+        }
+        try {
+          addIcon();
+        } catch (e) {}
+      });
     };
 
   const observeDOM = () => {
       if (__ytToolsRuntime.shortsObserver) return;
-      const observer = new MutationObserver(() => {
+      const observer = new MutationObserver((mutations) => {
+          // Ignore mutations caused only by our own Shorts buttons.
+          const relevant = mutations.some((m) => {
+            const nodes = [...m.addedNodes, ...m.removedNodes];
+            if (!nodes.length) return true;
+            return nodes.some((node) => {
+              if (!(node instanceof Element)) return false;
+              if (node.classList?.contains('yt-tools-shorts-action')) return false;
+              if (node.closest?.('.yt-tools-shorts-action')) return false;
+              return true;
+            });
+          });
+          if (!relevant) return;
           insertButtons();
-          addIcon();
-          // obs.disconnect();
       });
       observer.observe(document.body, {
           childList: true,
@@ -2078,6 +2288,25 @@
       const target = e.target;
       if (!(target instanceof Element)) return;
 
+      if (target.closest('#yt-dl-history-toggle')) {
+        openDownloadHistoryPanel();
+        return;
+      }
+      if (target.closest('#yt-dl-tour-toggle')) {
+        startDownloadTour();
+        return;
+      }
+      if (target.closest('.yt-dl-history-clear')) {
+        clearDownloadHistory();
+        return;
+      }
+      const historyOpen = target.closest('.yt-dl-history-open');
+      if (historyOpen) {
+        const url = historyOpen.getAttribute('data-url');
+        if (url) window.open(url);
+        return;
+      }
+
       const clicked =
         target.closest('.download-btn') ||
         target.closest('.retry-btn') ||
@@ -2102,11 +2331,17 @@
         container.dataset.downloading = 'false';
         container.dataset.urlOpened = 'false';
         container.dataset.lastDownloadUrl = '';
+        container.classList.remove('completed');
         container.querySelector?.('.download-again-btn')?.style && (container.querySelector('.download-again-btn').style.display = 'none');
       }
       startDownloadVideoOrAudio(quality, container);
     });
   }
+
+  try {
+    renderDownloadHistoryPanel();
+    maybeShowDownloadTourOnce();
+  } catch (e) {}
 
 
 
@@ -2505,7 +2740,7 @@
 
   console.log(
     '%cYoutube Tools Extension NEW UI\n' +
-      '%cRun %c(v2.5.1)\n' +
+      '%cRun %c(v2.5.7)\n' +
       'By: DeveloperMDCM.',
     HEADER_STYLE,
     CODE_STYLE,

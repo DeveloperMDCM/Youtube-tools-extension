@@ -4,7 +4,7 @@
   "author": "DeveloperMDCM",
   "version": "2.0.0",
   "description": "Extra tools for YouTube: themes, dislikes, downloads and more.",
-  "permissions": ["storage", "activeTab", "tabs"],
+  "permissions": ["storage", "activeTab", "tabs", "declarativeNetRequestWithHostAccess"],
   "host_permissions": [
     "*://www.youtube.com/*",
     "*://*.savenow.to/*",

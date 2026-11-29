@@ -3,6 +3,286 @@
 // Source lines 370-611 of youtube_script_new_ui.js
 // =============================================================================
 
+  const DOWNLOAD_HISTORY_KEY = 'YT_DOWNLOAD_HISTORY';
+  const DOWNLOAD_HISTORY_MAX = 12;
+  const DOWNLOAD_TOUR_SEEN_KEY = 'YT_DOWNLOAD_TOUR_SEEN';
+
+  function getDownloadHistory() {
+    try {
+      const raw = GM_getValue(DOWNLOAD_HISTORY_KEY, []);
+      if (Array.isArray(raw)) return raw;
+      if (typeof raw === 'string') {
+        const parsed = JSON.parse(raw || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+      }
+    } catch (e) {}
+    return [];
+  }
+
+  function saveDownloadHistoryEntry(entry) {
+    if (!entry?.downloadUrl) return;
+    const next = [
+      entry,
+      ...getDownloadHistory().filter((item) => item.downloadUrl !== entry.downloadUrl),
+    ].slice(0, DOWNLOAD_HISTORY_MAX);
+    GM_setValue(DOWNLOAD_HISTORY_KEY, next);
+    try {
+      renderDownloadHistoryPanel();
+    } catch (e) {}
+  }
+
+  function clearDownloadHistory() {
+    GM_setValue(DOWNLOAD_HISTORY_KEY, []);
+    try {
+      renderDownloadHistoryPanel();
+    } catch (e) {}
+  }
+
+  function formatHistoryTime(ts) {
+    try {
+      return new Date(ts).toLocaleString();
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function renderDownloadHistoryPanel() {
+    const panel = document.getElementById('yt-download-history-panel');
+    if (!panel) return;
+    const list = getDownloadHistory();
+    if (!list.length) {
+      panel.innerHTML = `
+        <div class="yt-dl-history-head">
+          <strong>Download history</strong>
+          <button type="button" class="yt-dl-history-clear" disabled>Clear</button>
+        </div>
+        <div class="yt-dl-history-empty">No downloads yet. Convert a video or audio file to see it here.</div>
+      `;
+      return;
+    }
+    panel.innerHTML = `
+      <div class="yt-dl-history-head">
+        <strong>Download history</strong>
+        <button type="button" class="yt-dl-history-clear">Clear</button>
+      </div>
+      <div class="yt-dl-history-list">
+        ${list
+          .map((item, index) => {
+            const thumb = item.thumbnail
+              ? `<img class="yt-dl-history-thumb" src="${String(item.thumbnail).replace(/"/g, '&quot;')}" alt="" loading="lazy" />`
+              : `<div class="yt-dl-history-thumb yt-dl-history-thumb--empty"></div>`;
+            const title = String(item.title || 'Untitled').replace(/</g, '&lt;');
+            const meta = [item.format, formatHistoryTime(item.at)].filter(Boolean).join(' · ');
+            return `
+              <div class="yt-dl-history-item" data-index="${index}">
+                ${thumb}
+                <div class="yt-dl-history-meta">
+                  <div class="yt-dl-history-title" title="${title}">${title}</div>
+                  <div class="yt-dl-history-sub">${meta.replace(/</g, '&lt;')}</div>
+                </div>
+                <button type="button" class="yt-dl-history-open" data-url="${String(item.downloadUrl || '').replace(/"/g, '&quot;')}" title="Open last link">
+                  <i class="fa-solid fa-download"></i>
+                </button>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  function openDownloadHistoryPanel(forceShow) {
+    const panel = document.getElementById('yt-download-history-panel');
+    if (!panel) return;
+    renderDownloadHistoryPanel();
+    if (forceShow === true) panel.style.display = 'block';
+    else if (forceShow === false) panel.style.display = 'none';
+    else panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+  }
+
+  function closeDownloadTour() {
+    const overlay = document.getElementById('yt-dl-tour');
+    if (!overlay) return;
+    try {
+      if (typeof overlay.__cleanup === 'function') overlay.__cleanup();
+    } catch (e) {}
+    overlay.remove();
+  }
+
+  function startDownloadTour() {
+    closeDownloadTour();
+    const steps = [
+      {
+        selector: '.containerButtons .btn1',
+        title: 'Download video',
+        text: 'Open the MP4 quality menu for the current video.',
+      },
+      {
+        selector: '.containerButtons .btn2',
+        title: 'Download audio',
+        text: 'Open the audio format menu (MP3, M4A, FLAC, and more).',
+      },
+      {
+        prepare: () => {
+          // Show the video quality menu so the highlight has a real target.
+          try {
+            document.querySelector('.containerButtons .btn1')?.click();
+          } catch (e) {}
+        },
+        selector: '.formulariodescarga:not(.ocultarframe) .selectcalidades',
+        fallback: '.formulariodescarga .selectcalidades',
+        title: 'Pick a quality',
+        text: 'Choose the quality or audio format, then the download card appears.',
+      },
+      {
+        prepare: () => {
+          const select = document.querySelector('.formulariodescarga .selectcalidades');
+          const option = select?.querySelector('option[value="720"]') || select?.querySelector('option[value]');
+          if (select && option) {
+            select.value = option.value;
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        },
+        selector: '#descargando:not(.ocultarframe) .download-btn, #descargando.video .download-btn',
+        fallback: '#descargando .download-btn',
+        title: 'Start the download',
+        text: 'Press Download and wait for the progress bar. Allow pop-ups so the file can open.',
+      },
+      {
+        selector: '#yt-dl-history-toggle',
+        title: 'Download history',
+        text: 'Reopen the last file link and see covers and titles from recent downloads.',
+      },
+    ];
+
+    let index = 0;
+    const overlay = document.createElement('div');
+    overlay.id = 'yt-dl-tour';
+    overlay.innerHTML = `
+      <div class="yt-dl-tour-backdrop"></div>
+      <div class="yt-dl-tour-card">
+        <div class="yt-dl-tour-step"></div>
+        <strong class="yt-dl-tour-title"></strong>
+        <p class="yt-dl-tour-text"></p>
+        <div class="yt-dl-tour-actions">
+          <button type="button" class="yt-dl-tour-skip">Skip</button>
+          <button type="button" class="yt-dl-tour-next">Next</button>
+        </div>
+      </div>
+      <div class="yt-dl-tour-highlight"></div>
+    `;
+    document.body.appendChild(overlay);
+
+    const highlight = overlay.querySelector('.yt-dl-tour-highlight');
+    const titleEl = overlay.querySelector('.yt-dl-tour-title');
+    const textEl = overlay.querySelector('.yt-dl-tour-text');
+    const stepEl = overlay.querySelector('.yt-dl-tour-step');
+    const nextBtn = overlay.querySelector('.yt-dl-tour-next');
+
+    const findVisible = (selector) => {
+      const nodes = Array.from(document.querySelectorAll(selector));
+      return (
+        nodes.find((el) => {
+          const rect = el.getBoundingClientRect();
+          const style = window.getComputedStyle(el);
+          return (
+            rect.width > 2 &&
+            rect.height > 2 &&
+            style.display !== 'none' &&
+            style.visibility !== 'hidden' &&
+            style.opacity !== '0'
+          );
+        }) || null
+      );
+    };
+
+    const paintHighlight = (target) => {
+      if (!target) {
+        highlight.style.display = 'none';
+        return;
+      }
+      const rect = target.getBoundingClientRect();
+      // Overlay is position:fixed, so use viewport coords (no scrollY/scrollX).
+      highlight.style.display = 'block';
+      highlight.style.top = `${Math.max(0, rect.top - 8)}px`;
+      highlight.style.left = `${Math.max(0, rect.left - 8)}px`;
+      highlight.style.width = `${Math.max(36, rect.width + 16)}px`;
+      highlight.style.height = `${Math.max(36, rect.height + 16)}px`;
+    };
+
+    const placeStep = () => {
+      const step = steps[index];
+      try {
+        if (typeof step.prepare === 'function') step.prepare();
+      } catch (e) {}
+
+      stepEl.textContent = `Step ${index + 1} of ${steps.length}`;
+      titleEl.textContent = step.title;
+      textEl.textContent = step.text;
+      nextBtn.textContent = index === steps.length - 1 ? 'Done' : 'Next';
+
+      const resolveTarget = () =>
+        findVisible(step.selector) ||
+        (step.fallback ? findVisible(step.fallback) : null) ||
+        document.querySelector(step.selector) ||
+        (step.fallback ? document.querySelector(step.fallback) : null);
+
+      let target = resolveTarget();
+      paintHighlight(target);
+      if (!target) return;
+
+      try {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      } catch (e) {}
+
+      // Re-measure after layout/scroll so the box stays on the real button.
+      requestAnimationFrame(() => {
+        target = resolveTarget();
+        paintHighlight(target);
+        setTimeout(() => paintHighlight(resolveTarget()), 180);
+      });
+    };
+
+    overlay.querySelector('.yt-dl-tour-skip').addEventListener('click', () => {
+      GM_setValue(DOWNLOAD_TOUR_SEEN_KEY, true);
+      closeDownloadTour();
+    });
+    overlay.querySelector('.yt-dl-tour-backdrop').addEventListener('click', () => {
+      GM_setValue(DOWNLOAD_TOUR_SEEN_KEY, true);
+      closeDownloadTour();
+    });
+    nextBtn.addEventListener('click', () => {
+      if (index >= steps.length - 1) {
+        GM_setValue(DOWNLOAD_TOUR_SEEN_KEY, true);
+        closeDownloadTour();
+        return;
+      }
+      index += 1;
+      placeStep();
+    });
+
+    const onReposition = () => paintHighlight(
+      findVisible(steps[index].selector) ||
+        (steps[index].fallback ? findVisible(steps[index].fallback) : null) ||
+        document.querySelector(steps[index].selector)
+    );
+    placeStep();
+    window.addEventListener('resize', onReposition);
+    window.addEventListener('scroll', onReposition, true);
+    overlay.__cleanup = () => {
+      window.removeEventListener('resize', onReposition);
+      window.removeEventListener('scroll', onReposition, true);
+    };
+  }
+
+  function maybeShowDownloadTourOnce() {
+    if (GM_getValue(DOWNLOAD_TOUR_SEEN_KEY, false)) return;
+    setTimeout(() => {
+      if (!document.querySelector('.btn1') || !document.querySelector('.btn2')) return;
+      startDownloadTour();
+    }, 1200);
+  }
+
   async function startDownloadVideoOrAudio(format, container) {
     const videoURL = window.location.href;
     // Notify('info', 'Starting download...');
@@ -29,20 +309,55 @@
     const progressFill = container.querySelector('.progress-fill');
     const progressText = container.querySelector('.progress-text');
     const downloadText = container.querySelector('.download-text');
+    const downloadQuality = container.querySelector('.download-quality');
 
     // Set downloading flag
     container.dataset.downloading = 'true';
     container.dataset.urlOpened = 'false';
     container.dataset.lastDownloadUrl = '';
+    container.__ytDownloadMeta = {
+      title: document.title.replace(/ - YouTube$/i, '').trim() || 'YouTube video',
+      thumbnail: '',
+      format: String(format),
+      videoUrl: videoURL,
+      videoId: paramsVideoURL() || '',
+    };
 
     // Update UI to show progress
     downloadBtn.style.display = 'none';
     retryBtn.style.display = 'none';
     progressRetryBtn.style.display = 'block';
+    progressRetryBtn.title = 'Retry';
     if (downloadAgainBtn) downloadAgainBtn.style.display = 'none';
     progressContainer.style.display = 'flex';
     progressFill.style.width = '0%';
     progressText.textContent = '0%';
+    container.classList.remove('completed');
+
+    // Keep the UI branded as Youtube Tools — never show provider names.
+    const setStatus = (statusText, detail) => {
+      const label = detail || String(format);
+      if (downloadText) downloadText.textContent = statusText;
+      if (downloadQuality) downloadQuality.textContent = label;
+    };
+    setStatus('Preparing download...', String(format));
+
+    // Opening /api/v2/download in the address bar has no loader.to Referer, so SaveNow
+    // answers api_key_required. The same request from loader.to starts the job, and
+    // /api/progress returns the file on a host like bernice23.savenow.to.
+    const providerHeaders = (targetUrl) => {
+      const headers = { Accept: 'application/json, text/plain, */*' };
+      try {
+        const host = new URL(String(targetUrl)).hostname;
+        if (/(^|\.)(savenow\.to|lbserver\.xyz)$/i.test(host)) {
+          headers.Referer = 'https://en.loader.to/';
+          headers.Origin = 'https://en.loader.to';
+          headers['X-Yt-Referer'] = 'https://en.loader.to/';
+          headers['X-Yt-Origin'] = 'https://en.loader.to';
+        }
+      } catch (e) {}
+      return headers;
+    };
 
     // Prefer GM_xmlhttpRequest so provider calls are not blocked by page CORS.
     const fetchJsonWithTimeout = (url, timeoutMs = 20000) => {
@@ -70,9 +385,7 @@
             url: String(url),
             timeout: timeoutMs,
             anonymous: true,
-            headers: {
-              Accept: 'application/json, text/plain, */*',
-            },
+            headers: providerHeaders(url),
             onload: (res) => {
               const status = Number(res.status) || 0;
               if (status < 200 || status >= 300) {
@@ -112,6 +425,18 @@
       container.dataset.downloading = 'false';
       container.dataset.urlOpened = 'false';
       container.dataset.lastDownloadUrl = '';
+      setStatus('Download failed. Retry?', String(format));
+    };
+
+    const rememberMeta = (payload) => {
+      const meta = container.__ytDownloadMeta || {};
+      const info = payload?.info || {};
+      meta.title = payload?.title || info.title || meta.title;
+      meta.thumbnail =
+        payload?.thumbnail_url || info.image || info.thumbnail || meta.thumbnail || '';
+      meta.format = payload?.full_format || payload?.format || meta.format || String(format);
+      container.__ytDownloadMeta = meta;
+      return meta;
     };
 
     const markCompleteAndOpen = (downloadUrl) => {
@@ -128,12 +453,27 @@
       // Update UI to show completion
       container.classList.add('completed');
       container.classList.remove('video', 'audio');
-      downloadText.textContent = 'Download Complete!';
+      const meta = container.__ytDownloadMeta || {};
+      setStatus('Download Complete!', meta.format || String(format));
       progressFill.style.width = '100%';
       progressText.textContent = '100%';
-      progressRetryBtn.style.display = 'none';
-      if (downloadAgainBtn) downloadAgainBtn.style.display = 'flex';
+      // Keep retry available after success (restart conversion) + download-again (reopen link)
+      progressRetryBtn.style.display = 'block';
+      progressRetryBtn.title = 'Retry conversion';
+      if (downloadAgainBtn) {
+        downloadAgainBtn.style.display = 'flex';
+        downloadAgainBtn.title = 'Open last download link';
+      }
       container.dataset.downloading = 'false';
+      saveDownloadHistoryEntry({
+        title: meta.title || 'YouTube download',
+        thumbnail: meta.thumbnail || '',
+        format: meta.format || String(format),
+        downloadUrl: String(downloadUrl),
+        videoUrl: meta.videoUrl || videoURL,
+        videoId: meta.videoId || paramsVideoURL() || '',
+        at: Date.now(),
+      });
       try {
         window.open(downloadUrl);
       } catch (e) {
@@ -142,6 +482,7 @@
     };
 
     const pollProgressUrl = (progressURL) => {
+      setStatus('Converting...', String(format));
       container.__ytDownloadPoll = setInterval(async () => {
         try {
           const progressData = await fetchJsonWithTimeout(progressURL, 15000);
@@ -149,6 +490,8 @@
           const progress = Math.min((Number(progressData.progress) || 0) / 10, 100);
           progressFill.style.width = `${progress}%`;
           progressText.textContent = `${Math.round(progress)}%`;
+          const meta = rememberMeta(progressData);
+          setStatus(progress >= 100 ? 'Finishing...' : 'Converting...', meta.format || String(format));
 
           if (Number(progressData.progress) >= 1000 && progressData.download_url) {
             clearInterval(container.__ytDownloadPoll);
@@ -165,17 +508,21 @@
     };
 
     const trySaveNowProvider = async (baseUrl) => {
-      const url = new URL('/ajax/download.php', baseUrl);
-      url.searchParams.set('copyright', '0');
-      url.searchParams.set('allow_extended_duration', '1');
+      setStatus('Preparing download...', String(format));
+      const url = new URL('/api/v2/download', baseUrl);
       url.searchParams.set('format', String(format));
       url.searchParams.set('url', videoURL);
-      url.searchParams.set('api', API_KEY_DEVELOPERMDCM);
+      url.searchParams.set('apikey', API_KEY_DEVELOPERMDCM);
+      url.searchParams.set('allow_extended_duration', '1');
       const data = await fetchJsonWithTimeout(url.toString(), 25000);
-      if (!data?.success || !data?.progress_url) {
-        throw new Error('SaveNow provider did not return success/progress_url');
+      const progressUrl =
+        data?.progress_url ||
+        (data?.id ? new URL(`/api/progress?id=${encodeURIComponent(data.id)}`, baseUrl).toString() : '');
+      if (!data?.success || !progressUrl) {
+        throw new Error(data?.message || data?.error_code || 'SaveNow provider did not return success/progress_url');
       }
-      return data;
+      rememberMeta(data);
+      return { ...data, progress_url: progressUrl };
     };
 
     const tryDubsProvider = async () => {
@@ -186,6 +533,7 @@
       startUrl.searchParams.set('id', videoId);
       startUrl.searchParams.set('format', String(format));
 
+      setStatus('Preparing download...', String(format));
       const startData = await fetchJsonWithTimeout(startUrl.toString(), 25000);
       if (!startData?.success || !startData?.progressId) {
         throw new Error('Dubs provider did not return success/progressId');
@@ -201,6 +549,7 @@
           const progress = Math.min(rawProgress / 10, 100);
           progressFill.style.width = `${progress}%`;
           progressText.textContent = `${Math.round(progress)}%`;
+          setStatus(progress >= 100 ? 'Finishing...' : 'Converting...', String(format));
 
           if (st?.finished && st?.downloadUrl) {
             clearInterval(container.__ytDownloadPoll);
