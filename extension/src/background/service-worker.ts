@@ -58,6 +58,7 @@ function ensureLoaderReferer(referer = 'https://en.loader.to/', origin = 'https:
             ],
           },
           condition: {
+            // Job create + gateway resolve need loader.to Referer on SaveNow hosts.
             regexFilter: '^https://([^/]+\\.)?(savenow\\.to|lbserver\\.xyz)/',
             resourceTypes: [
               chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,

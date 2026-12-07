@@ -70,7 +70,7 @@
 // @description:en Youtube Tools All in one local Download mp4, MP3 HIGT QUALITY
 // @description Youtube Tools All in one local Download mp4, MP3 HIGT QUALITY
 // @homepage     https://github.com/DeveloperMDCM/
-// @version      2.5.7
+// @version      2.5.10
 // @author       DeveloperMDCM
 // @match        *://www.youtube.com/*
 // @exclude      *://music.youtube.com/*
@@ -315,7 +315,167 @@
     lockupCachedStatsIntervalId: null,
     updateShortsViewsButton: function () {},
     updateShortsRatingButton: function () {},
+    updateShortsDislikeButton: function () {},
+    saveNowPow: { token: '', expiresAt: 0 },
   };
+
+  // Compact sync SHA-256 (loader.to POW is difficulty ~3; async subtle would be too slow).
+  function ytSha256Hex(text) {
+    const K = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    const bytes = [];
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (c < 0x80) bytes.push(c);
+      else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0xd800 || c >= 0xe000) bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else {
+        i++;
+        const cp = 0x10000 + (((c & 0x3ff) << 10) | (text.charCodeAt(i) & 0x3ff));
+        bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63));
+      }
+    }
+    const withPadding = bytes.slice();
+    withPadding.push(0x80);
+    while (withPadding.length % 64 !== 56) withPadding.push(0);
+    const bits = bytes.length * 8;
+    withPadding.push(0, 0, 0, 0, (bits >>> 24) & 255, (bits >>> 16) & 255, (bits >>> 8) & 255, bits & 255);
+    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    const w = new Array(64);
+    for (let offset = 0; offset < withPadding.length; offset += 64) {
+      for (let i = 0; i < 16; i++) {
+        const j = offset + i * 4;
+        w[i] = (withPadding[j] << 24) | (withPadding[j + 1] << 16) | (withPadding[j + 2] << 8) | withPadding[j + 3];
+      }
+      for (let i = 16; i < 64; i++) {
+        const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+        const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+      }
+      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, hh = h7;
+      for (let i = 0; i < 64; i++) {
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (hh + S1 + ch + K[i] + w[i]) | 0;
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) | 0;
+        hh = g; g = f; f = e; e = (d + t1) | 0;
+        d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
+      h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + hh) | 0;
+    }
+    return [h0, h1, h2, h3, h4, h5, h6, h7]
+      .map((n) => ('00000000' + (n >>> 0).toString(16)).slice(-8))
+      .join('');
+  }
+
+  function ytGmRequest({ method = 'GET', url, headers = {}, data, timeout = 10000 }) {
+    const gmXhr =
+      typeof GM_xmlhttpRequest === 'function'
+        ? GM_xmlhttpRequest
+        : typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function'
+          ? GM.xmlHttpRequest.bind(GM)
+          : typeof globalThis.GM_xmlhttpRequest === 'function'
+            ? globalThis.GM_xmlhttpRequest.bind(globalThis)
+            : null;
+    if (gmXhr) {
+      return new Promise((resolve, reject) => {
+        gmXhr({
+          method,
+          url: String(url),
+          headers,
+          data,
+          timeout,
+          anonymous: true,
+          onload: (res) =>
+            resolve({
+              status: Number(res.status) || 0,
+              responseText: res.responseText ?? '',
+              finalUrl: res.finalUrl || res.final_url || String(url),
+            }),
+          onerror: () => reject(new Error('Network error')),
+          ontimeout: () => reject(new Error('Request timeout')),
+        });
+      });
+    }
+    return fetch(String(url), { method, headers, body: data })
+      .then(async (res) => ({
+        status: res.status,
+        responseText: await res.text(),
+        finalUrl: res.url || String(url),
+      }));
+  }
+
+  // Without this Bearer token, SaveNow returns ad-gateway p.savenow.to links.
+  // With it (same as loader.to), progress returns real CDN hosts (pauline27, bernice23, …).
+  async function ensureSaveNowPowToken(origin = 'https://p.savenow.to') {
+    const cache = __ytToolsRuntime.saveNowPow || { token: '', expiresAt: 0 };
+    __ytToolsRuntime.saveNowPow = cache;
+    if (cache.token && cache.expiresAt - 30000 > Date.now()) return cache.token;
+
+    try {
+      const challengeRes = await ytGmRequest({
+        method: 'GET',
+        url: `${origin}/api/pow/challenge`,
+        headers: { Accept: 'application/json' },
+        timeout: 8000,
+      });
+      if (challengeRes.status < 200 || challengeRes.status >= 300) return '';
+      const challenge = JSON.parse(challengeRes.responseText || '{}');
+      const salt = String(challenge.salt || '');
+      const difficulty = Number(challenge.difficulty) || 0;
+      if (!salt || !difficulty) return '';
+
+      const prefix = '0'.repeat(difficulty);
+      const budgetMs = 4000;
+      const started = Date.now();
+      let nonce = null;
+      for (let n = 0; n < 2_000_000; n++) {
+        if (ytSha256Hex(`${salt}:${n}`).startsWith(prefix)) {
+          nonce = String(n);
+          break;
+        }
+        if ((n & 1023) === 0 && Date.now() - started > budgetMs) break;
+      }
+      if (nonce == null) return '';
+
+      const verifyRes = await ytGmRequest({
+        method: 'POST',
+        url: `${origin}/api/pow/verify`,
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        data: JSON.stringify({
+          salt: challenge.salt,
+          difficulty: challenge.difficulty,
+          expires_at: challenge.expires_at,
+          signature: challenge.signature,
+          nonce,
+        }),
+        timeout: 8000,
+      });
+      if (verifyRes.status < 200 || verifyRes.status >= 300) return '';
+      const verified = JSON.parse(verifyRes.responseText || '{}');
+      if (!verified?.success || typeof verified.token !== 'string') return '';
+      cache.token = verified.token;
+      cache.expiresAt = Number(verified.expires_at) * 1000 || Date.now() + 5 * 60 * 1000;
+      return cache.token;
+    } catch (e) {
+      console.warn('SaveNow POW token failed', e);
+      return '';
+    }
+  }
+
+  __ytToolsRuntime.ensureSaveNowPowToken = ensureSaveNowPowToken;
 
   function setDynamicCss(cssText = '') {
     if (!__ytToolsRuntime.dynamicStyleEl) {
@@ -723,9 +883,9 @@
     };
     setStatus('Preparing download...', String(format));
 
-    // Opening /api/v2/download in the address bar has no loader.to Referer, so SaveNow
-    // answers api_key_required. The same request from loader.to starts the job, and
-    // /api/progress returns the file on a host like bernice23.savenow.to.
+    // loader.to Referer + POW Bearer token are required for real CDN download_url.
+    // Without POW, progress returns only the ad-gateway http://p.savenow.to/... link.
+    let saveNowPowToken = '';
     const providerHeaders = (targetUrl) => {
       const headers = { Accept: 'application/json, text/plain, */*' };
       try {
@@ -735,24 +895,74 @@
           headers.Origin = 'https://en.loader.to';
           headers['X-Yt-Referer'] = 'https://en.loader.to/';
           headers['X-Yt-Origin'] = 'https://en.loader.to';
+          if (saveNowPowToken) headers.Authorization = `Bearer ${saveNowPowToken}`;
         }
       } catch (e) {}
       return headers;
     };
 
-    // Prefer GM_xmlhttpRequest so provider calls are not blocked by page CORS.
-    const fetchJsonWithTimeout = (url, timeoutMs = 20000) => {
-      const gmXhr =
-        typeof GM_xmlhttpRequest === 'function'
-          ? GM_xmlhttpRequest
-          : typeof globalThis.GM_xmlhttpRequest === 'function'
-            ? globalThis.GM_xmlhttpRequest.bind(globalThis)
-            : typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function'
-              ? GM.xmlHttpRequest.bind(GM)
-              : typeof globalThis.GM?.xmlHttpRequest === 'function'
-                ? globalThis.GM.xmlHttpRequest.bind(globalThis.GM)
-                : null;
+    const normalizeDownloadUrl = (raw) => {
+      try {
+        const u = new URL(String(raw).trim());
+        if (u.protocol === 'http:') u.protocol = 'https:';
+        return u.toString();
+      } catch (e) {
+        return '';
+      }
+    };
 
+    // p.savenow.to / www = API gateway (often not a direct file). dave15.* = CDN file host.
+    const isGatewayDownloadHost = (raw) => {
+      try {
+        const u = new URL(String(raw));
+        return /^(p|www)\.(savenow\.to|lbserver\.xyz)$/i.test(u.hostname);
+      } catch (e) {
+        return false;
+      }
+    };
+
+    const isDirectFileDownloadUrl = (raw) => {
+      try {
+        const u = new URL(String(raw));
+        if (!/^https?:$/i.test(u.protocol)) return false;
+        if (/\/api\/progress/i.test(u.pathname)) return false;
+        if (isGatewayDownloadHost(u.toString())) return false;
+        return true;
+      } catch (e) {
+        return false;
+      }
+    };
+
+    const collectProgressUrlCandidates = (progressData) => {
+      const list = [
+        progressData?.download_url,
+        ...(Array.isArray(progressData?.alternative_download_urls)
+          ? progressData.alternative_download_urls
+          : []),
+        progressData?.url,
+      ];
+      const out = [];
+      for (const raw of list) {
+        const normalized = normalizeDownloadUrl(raw);
+        if (normalized && !out.includes(normalized)) out.push(normalized);
+      }
+      return out;
+    };
+
+    const getGmXhr = () =>
+      typeof GM_xmlhttpRequest === 'function'
+        ? GM_xmlhttpRequest
+        : typeof globalThis.GM_xmlhttpRequest === 'function'
+          ? globalThis.GM_xmlhttpRequest.bind(globalThis)
+          : typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function'
+            ? GM.xmlHttpRequest.bind(GM)
+            : typeof globalThis.GM?.xmlHttpRequest === 'function'
+              ? globalThis.GM.xmlHttpRequest.bind(globalThis.GM)
+              : null;
+
+    // Prefer GM_xmlhttpRequest so provider calls are not blocked by page CORS.
+    const fetchRawWithTimeout = (url, timeoutMs = 20000) => {
+      const gmXhr = getGmXhr();
       if (gmXhr) {
         return new Promise((resolve, reject) => {
           let settled = false;
@@ -768,17 +978,11 @@
             anonymous: true,
             headers: providerHeaders(url),
             onload: (res) => {
-              const status = Number(res.status) || 0;
-              if (status < 200 || status >= 300) {
-                done(reject, new Error(`HTTP ${status}`));
-                return;
-              }
-              try {
-                const text = res.responseText ?? '';
-                done(resolve, text ? JSON.parse(text) : {});
-              } catch (err) {
-                done(reject, err instanceof Error ? err : new Error(String(err)));
-              }
+              done(resolve, {
+                status: Number(res.status) || 0,
+                responseText: res.responseText ?? '',
+                finalUrl: res.finalUrl || res.final_url || String(url),
+              });
             },
             onerror: () => done(reject, new Error('Network error')),
             ontimeout: () => done(reject, new Error('Request timeout')),
@@ -787,15 +991,64 @@
         });
       }
 
-      // Fallback (extension polyfill should provide GM_xmlhttpRequest)
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), timeoutMs);
-      return fetch(url, { signal: ctrl.signal })
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.json();
-        })
+      return fetch(url, { signal: ctrl.signal, redirect: 'follow' })
+        .then(async (res) => ({
+          status: res.status,
+          responseText: await res.text(),
+          finalUrl: res.url || String(url),
+        }))
         .finally(() => clearTimeout(t));
+    };
+
+    const fetchJsonWithTimeout = async (url, timeoutMs = 20000) => {
+      const res = await fetchRawWithTimeout(url, timeoutMs);
+      if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
+      try {
+        return res.responseText ? JSON.parse(res.responseText) : {};
+      } catch (err) {
+        throw err instanceof Error ? err : new Error(String(err));
+      }
+    };
+
+    // Turn gateway links (p.savenow.to/api/v2/download/HASH) into CDN file links.
+    const resolveFileDownloadUrl = async (progressData) => {
+      const candidates = collectProgressUrlCandidates(progressData);
+      const direct = candidates.find((u) => isDirectFileDownloadUrl(u));
+      if (direct) return direct;
+
+      for (const candidate of candidates) {
+        if (!isGatewayDownloadHost(candidate)) {
+          if (isDirectFileDownloadUrl(candidate)) return candidate;
+          continue;
+        }
+        try {
+          const res = await fetchRawWithTimeout(candidate, 20000);
+          const finalUrl = normalizeDownloadUrl(res.finalUrl || candidate);
+          if (finalUrl && isDirectFileDownloadUrl(finalUrl)) return finalUrl;
+
+          const text = String(res.responseText || '').trim();
+          if (text.startsWith('{')) {
+            try {
+              const nested = JSON.parse(text);
+              const nestedDirect =
+                collectProgressUrlCandidates(nested).find((u) => isDirectFileDownloadUrl(u)) || '';
+              if (nestedDirect) return nestedDirect;
+            } catch (e) {}
+          }
+          // Plain URL body
+          if (/^https?:\/\//i.test(text)) {
+            const bodyUrl = normalizeDownloadUrl(text);
+            if (bodyUrl && isDirectFileDownloadUrl(bodyUrl)) return bodyUrl;
+          }
+        } catch (e) {
+          console.warn('Could not resolve gateway download URL', candidate, e);
+        }
+      }
+
+      // Last resort: first candidate (keeps old behavior rather than hard-failing).
+      return candidates[0] || '';
     };
 
     const setErrorState = () => {
@@ -864,26 +1117,49 @@
 
     const pollProgressUrl = (progressURL) => {
       setStatus('Converting...', String(format));
+      let finishRetries = 0;
+      let pollBusy = false;
       container.__ytDownloadPoll = setInterval(async () => {
+        if (pollBusy) return;
+        pollBusy = true;
         try {
           const progressData = await fetchJsonWithTimeout(progressURL, 15000);
 
-          const progress = Math.min((Number(progressData.progress) || 0) / 10, 100);
+          const rawProgress = Number(progressData.progress) || 0;
+          const progress = Math.min(rawProgress / 10, 100);
           progressFill.style.width = `${progress}%`;
           progressText.textContent = `${Math.round(progress)}%`;
           const meta = rememberMeta(progressData);
           setStatus(progress >= 100 ? 'Finishing...' : 'Converting...', meta.format || String(format));
 
-          if (Number(progressData.progress) >= 1000 && progressData.download_url) {
+          if (rawProgress < 1000) return;
+
+          const downloadUrl = await resolveFileDownloadUrl(progressData);
+          if (downloadUrl) {
             clearInterval(container.__ytDownloadPoll);
             container.__ytDownloadPoll = null;
-            markCompleteAndOpen(progressData.download_url);
+            markCompleteAndOpen(downloadUrl);
+            return;
+          }
+
+          const explicitFail =
+            progressData.success === 0 ||
+            progressData.success === false ||
+            progressData.success === '0';
+          finishRetries += 1;
+          if (explicitFail || finishRetries >= 10) {
+            clearInterval(container.__ytDownloadPoll);
+            container.__ytDownloadPoll = null;
+            setErrorState();
+            console.warn('SaveNow finished without download_url', progressData);
           }
         } catch (e) {
           console.error('Error in progress:', e);
           clearInterval(container.__ytDownloadPoll);
           container.__ytDownloadPoll = null;
           setErrorState();
+        } finally {
+          pollBusy = false;
         }
       }, 3000);
     };
@@ -947,6 +1223,16 @@
     };
 
     try {
+        setStatus('Preparing download...', String(format));
+        try {
+          saveNowPowToken =
+            (await (typeof ensureSaveNowPowToken === 'function'
+              ? ensureSaveNowPowToken('https://p.savenow.to')
+              : __ytToolsRuntime.ensureSaveNowPowToken?.('https://p.savenow.to'))) || '';
+        } catch (e) {
+          saveNowPowToken = '';
+        }
+
         let started = null;
         let lastErr = null;
 
@@ -7035,15 +7321,29 @@ a.icon-btn-mdcm {
       buttonWrap.dataset.downloading = 'true';
       setShortsActionLabel(buttonWrap, '0%');
 
-      const headers = {
-        Accept: 'application/json, text/plain, */*',
-        Referer: 'https://en.loader.to/',
-        Origin: 'https://en.loader.to',
-        'X-Yt-Referer': 'https://en.loader.to/',
-        'X-Yt-Origin': 'https://en.loader.to',
+      let powToken = '';
+      try {
+        powToken =
+          (await (typeof ensureSaveNowPowToken === 'function'
+            ? ensureSaveNowPowToken('https://p.savenow.to')
+            : __ytToolsRuntime.ensureSaveNowPowToken?.('https://p.savenow.to'))) || '';
+      } catch (e) {
+        powToken = '';
+      }
+
+      const providerHeaders = () => {
+        const headers = {
+          Accept: 'application/json, text/plain, */*',
+          Referer: 'https://en.loader.to/',
+          Origin: 'https://en.loader.to',
+          'X-Yt-Referer': 'https://en.loader.to/',
+          'X-Yt-Origin': 'https://en.loader.to',
+        };
+        if (powToken) headers.Authorization = `Bearer ${powToken}`;
+        return headers;
       };
 
-      const gmGetJson = (url, timeoutMs = 25000) =>
+      const gmGetRaw = (url, timeoutMs = 25000) =>
         new Promise((resolve, reject) => {
           const gmXhr =
             typeof GM_xmlhttpRequest === 'function'
@@ -7060,23 +7360,79 @@ a.icon-btn-mdcm {
             url,
             timeout: timeoutMs,
             anonymous: true,
-            headers,
+            headers: providerHeaders(),
             onload: (res) => {
-              const status = Number(res.status) || 0;
-              if (status < 200 || status >= 300) {
-                reject(new Error(`HTTP ${status}`));
-                return;
-              }
-              try {
-                resolve(res.responseText ? JSON.parse(res.responseText) : {});
-              } catch (err) {
-                reject(err);
-              }
+              resolve({
+                status: Number(res.status) || 0,
+                responseText: res.responseText ?? '',
+                finalUrl: res.finalUrl || res.final_url || String(url),
+              });
             },
             onerror: () => reject(new Error('Network error')),
             ontimeout: () => reject(new Error('Request timeout')),
           });
         });
+
+      const gmGetJson = async (url, timeoutMs = 25000) => {
+        const res = await gmGetRaw(url, timeoutMs);
+        if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
+        return res.responseText ? JSON.parse(res.responseText) : {};
+      };
+
+      const normalizeUrl = (raw) => {
+        try {
+          const u = new URL(String(raw).trim());
+          if (u.protocol === 'http:') u.protocol = 'https:';
+          return u.toString();
+        } catch (e) {
+          return '';
+        }
+      };
+
+      const isGateway = (raw) => {
+        try {
+          return /^(p|www)\.(savenow\.to|lbserver\.xyz)$/i.test(new URL(String(raw)).hostname);
+        } catch (e) {
+          return false;
+        }
+      };
+
+      const resolveShortFileUrl = async (progressData) => {
+        const list = [
+          progressData?.download_url,
+          ...(Array.isArray(progressData?.alternative_download_urls)
+            ? progressData.alternative_download_urls
+            : []),
+          progressData?.url,
+        ]
+          .map(normalizeUrl)
+          .filter(Boolean);
+
+        const direct = list.find((u) => !isGateway(u) && !/\/api\/progress/i.test(u));
+        if (direct) return direct;
+
+        for (const candidate of list) {
+          if (!isGateway(candidate)) continue;
+          try {
+            const res = await gmGetRaw(candidate, 20000);
+            const finalUrl = normalizeUrl(res.finalUrl || candidate);
+            if (finalUrl && !isGateway(finalUrl)) return finalUrl;
+            const text = String(res.responseText || '').trim();
+            if (text.startsWith('{')) {
+              const nested = JSON.parse(text);
+              const nestedUrl = normalizeUrl(
+                nested.download_url || nested.alternative_download_urls?.[0] || nested.url || ''
+              );
+              if (nestedUrl && !isGateway(nestedUrl)) return nestedUrl;
+            }
+            if (/^https?:\/\//i.test(text)) {
+              const bodyUrl = normalizeUrl(text);
+              if (bodyUrl && !isGateway(bodyUrl)) return bodyUrl;
+            }
+          } catch (e) {}
+        }
+        return list[0] || '';
+      };
 
       try {
         let started = null;
@@ -7103,19 +7459,24 @@ a.icon-btn-mdcm {
         }
         if (!started?.progress_url) throw lastErr || new Error('Could not start short download');
 
-        for (let i = 0; i < 40; i++) {
+        for (let i = 0; i < 48; i++) {
           const progressData = await gmGetJson(started.progress_url, 15000);
           const raw = Number(progressData.progress) || 0;
           setShortsActionLabel(buttonWrap, `${Math.min(100, Math.round(raw / 10))}%`);
-          if (raw >= 1000 && progressData.download_url) {
-            window.open(progressData.download_url);
+          if (raw < 1000) {
+            await new Promise((r) => setTimeout(r, 2000));
+            continue;
+          }
+          const fileUrl = await resolveShortFileUrl(progressData);
+          if (fileUrl) {
+            window.open(fileUrl);
             setShortsActionLabel(buttonWrap, 'Listo');
             try {
               saveDownloadHistoryEntry({
                 title: progressData.title || progressData.info?.title || document.title,
                 thumbnail: progressData.thumbnail_url || progressData.info?.image || '',
                 format: progressData.full_format || format,
-                downloadUrl: String(progressData.download_url),
+                downloadUrl: String(fileUrl),
                 videoUrl: videoURL,
                 videoId,
                 at: Date.now(),

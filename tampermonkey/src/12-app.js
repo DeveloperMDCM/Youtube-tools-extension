@@ -1485,15 +1485,29 @@
       buttonWrap.dataset.downloading = 'true';
       setShortsActionLabel(buttonWrap, '0%');
 
-      const headers = {
-        Accept: 'application/json, text/plain, */*',
-        Referer: 'https://en.loader.to/',
-        Origin: 'https://en.loader.to',
-        'X-Yt-Referer': 'https://en.loader.to/',
-        'X-Yt-Origin': 'https://en.loader.to',
+      let powToken = '';
+      try {
+        powToken =
+          (await (typeof ensureSaveNowPowToken === 'function'
+            ? ensureSaveNowPowToken('https://p.savenow.to')
+            : __ytToolsRuntime.ensureSaveNowPowToken?.('https://p.savenow.to'))) || '';
+      } catch (e) {
+        powToken = '';
+      }
+
+      const providerHeaders = () => {
+        const headers = {
+          Accept: 'application/json, text/plain, */*',
+          Referer: 'https://en.loader.to/',
+          Origin: 'https://en.loader.to',
+          'X-Yt-Referer': 'https://en.loader.to/',
+          'X-Yt-Origin': 'https://en.loader.to',
+        };
+        if (powToken) headers.Authorization = `Bearer ${powToken}`;
+        return headers;
       };
 
-      const gmGetJson = (url, timeoutMs = 25000) =>
+      const gmGetRaw = (url, timeoutMs = 25000) =>
         new Promise((resolve, reject) => {
           const gmXhr =
             typeof GM_xmlhttpRequest === 'function'
@@ -1510,23 +1524,79 @@
             url,
             timeout: timeoutMs,
             anonymous: true,
-            headers,
+            headers: providerHeaders(),
             onload: (res) => {
-              const status = Number(res.status) || 0;
-              if (status < 200 || status >= 300) {
-                reject(new Error(`HTTP ${status}`));
-                return;
-              }
-              try {
-                resolve(res.responseText ? JSON.parse(res.responseText) : {});
-              } catch (err) {
-                reject(err);
-              }
+              resolve({
+                status: Number(res.status) || 0,
+                responseText: res.responseText ?? '',
+                finalUrl: res.finalUrl || res.final_url || String(url),
+              });
             },
             onerror: () => reject(new Error('Network error')),
             ontimeout: () => reject(new Error('Request timeout')),
           });
         });
+
+      const gmGetJson = async (url, timeoutMs = 25000) => {
+        const res = await gmGetRaw(url, timeoutMs);
+        if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
+        return res.responseText ? JSON.parse(res.responseText) : {};
+      };
+
+      const normalizeUrl = (raw) => {
+        try {
+          const u = new URL(String(raw).trim());
+          if (u.protocol === 'http:') u.protocol = 'https:';
+          return u.toString();
+        } catch (e) {
+          return '';
+        }
+      };
+
+      const isGateway = (raw) => {
+        try {
+          return /^(p|www)\.(savenow\.to|lbserver\.xyz)$/i.test(new URL(String(raw)).hostname);
+        } catch (e) {
+          return false;
+        }
+      };
+
+      const resolveShortFileUrl = async (progressData) => {
+        const list = [
+          progressData?.download_url,
+          ...(Array.isArray(progressData?.alternative_download_urls)
+            ? progressData.alternative_download_urls
+            : []),
+          progressData?.url,
+        ]
+          .map(normalizeUrl)
+          .filter(Boolean);
+
+        const direct = list.find((u) => !isGateway(u) && !/\/api\/progress/i.test(u));
+        if (direct) return direct;
+
+        for (const candidate of list) {
+          if (!isGateway(candidate)) continue;
+          try {
+            const res = await gmGetRaw(candidate, 20000);
+            const finalUrl = normalizeUrl(res.finalUrl || candidate);
+            if (finalUrl && !isGateway(finalUrl)) return finalUrl;
+            const text = String(res.responseText || '').trim();
+            if (text.startsWith('{')) {
+              const nested = JSON.parse(text);
+              const nestedUrl = normalizeUrl(
+                nested.download_url || nested.alternative_download_urls?.[0] || nested.url || ''
+              );
+              if (nestedUrl && !isGateway(nestedUrl)) return nestedUrl;
+            }
+            if (/^https?:\/\//i.test(text)) {
+              const bodyUrl = normalizeUrl(text);
+              if (bodyUrl && !isGateway(bodyUrl)) return bodyUrl;
+            }
+          } catch (e) {}
+        }
+        return list[0] || '';
+      };
 
       try {
         let started = null;
@@ -1553,19 +1623,24 @@
         }
         if (!started?.progress_url) throw lastErr || new Error('Could not start short download');
 
-        for (let i = 0; i < 40; i++) {
+        for (let i = 0; i < 48; i++) {
           const progressData = await gmGetJson(started.progress_url, 15000);
           const raw = Number(progressData.progress) || 0;
           setShortsActionLabel(buttonWrap, `${Math.min(100, Math.round(raw / 10))}%`);
-          if (raw >= 1000 && progressData.download_url) {
-            window.open(progressData.download_url);
+          if (raw < 1000) {
+            await new Promise((r) => setTimeout(r, 2000));
+            continue;
+          }
+          const fileUrl = await resolveShortFileUrl(progressData);
+          if (fileUrl) {
+            window.open(fileUrl);
             setShortsActionLabel(buttonWrap, 'Listo');
             try {
               saveDownloadHistoryEntry({
                 title: progressData.title || progressData.info?.title || document.title,
                 thumbnail: progressData.thumbnail_url || progressData.info?.image || '',
                 format: progressData.full_format || format,
-                downloadUrl: String(progressData.download_url),
+                downloadUrl: String(fileUrl),
                 videoUrl: videoURL,
                 videoId,
                 at: Date.now(),

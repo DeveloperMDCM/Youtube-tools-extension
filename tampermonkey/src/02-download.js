@@ -342,9 +342,9 @@
     };
     setStatus('Preparing download...', String(format));
 
-    // Opening /api/v2/download in the address bar has no loader.to Referer, so SaveNow
-    // answers api_key_required. The same request from loader.to starts the job, and
-    // /api/progress returns the file on a host like bernice23.savenow.to.
+    // loader.to Referer + POW Bearer token are required for real CDN download_url.
+    // Without POW, progress returns only the ad-gateway http://p.savenow.to/... link.
+    let saveNowPowToken = '';
     const providerHeaders = (targetUrl) => {
       const headers = { Accept: 'application/json, text/plain, */*' };
       try {
@@ -354,24 +354,74 @@
           headers.Origin = 'https://en.loader.to';
           headers['X-Yt-Referer'] = 'https://en.loader.to/';
           headers['X-Yt-Origin'] = 'https://en.loader.to';
+          if (saveNowPowToken) headers.Authorization = `Bearer ${saveNowPowToken}`;
         }
       } catch (e) {}
       return headers;
     };
 
-    // Prefer GM_xmlhttpRequest so provider calls are not blocked by page CORS.
-    const fetchJsonWithTimeout = (url, timeoutMs = 20000) => {
-      const gmXhr =
-        typeof GM_xmlhttpRequest === 'function'
-          ? GM_xmlhttpRequest
-          : typeof globalThis.GM_xmlhttpRequest === 'function'
-            ? globalThis.GM_xmlhttpRequest.bind(globalThis)
-            : typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function'
-              ? GM.xmlHttpRequest.bind(GM)
-              : typeof globalThis.GM?.xmlHttpRequest === 'function'
-                ? globalThis.GM.xmlHttpRequest.bind(globalThis.GM)
-                : null;
+    const normalizeDownloadUrl = (raw) => {
+      try {
+        const u = new URL(String(raw).trim());
+        if (u.protocol === 'http:') u.protocol = 'https:';
+        return u.toString();
+      } catch (e) {
+        return '';
+      }
+    };
 
+    // p.savenow.to / www = API gateway (often not a direct file). dave15.* = CDN file host.
+    const isGatewayDownloadHost = (raw) => {
+      try {
+        const u = new URL(String(raw));
+        return /^(p|www)\.(savenow\.to|lbserver\.xyz)$/i.test(u.hostname);
+      } catch (e) {
+        return false;
+      }
+    };
+
+    const isDirectFileDownloadUrl = (raw) => {
+      try {
+        const u = new URL(String(raw));
+        if (!/^https?:$/i.test(u.protocol)) return false;
+        if (/\/api\/progress/i.test(u.pathname)) return false;
+        if (isGatewayDownloadHost(u.toString())) return false;
+        return true;
+      } catch (e) {
+        return false;
+      }
+    };
+
+    const collectProgressUrlCandidates = (progressData) => {
+      const list = [
+        progressData?.download_url,
+        ...(Array.isArray(progressData?.alternative_download_urls)
+          ? progressData.alternative_download_urls
+          : []),
+        progressData?.url,
+      ];
+      const out = [];
+      for (const raw of list) {
+        const normalized = normalizeDownloadUrl(raw);
+        if (normalized && !out.includes(normalized)) out.push(normalized);
+      }
+      return out;
+    };
+
+    const getGmXhr = () =>
+      typeof GM_xmlhttpRequest === 'function'
+        ? GM_xmlhttpRequest
+        : typeof globalThis.GM_xmlhttpRequest === 'function'
+          ? globalThis.GM_xmlhttpRequest.bind(globalThis)
+          : typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function'
+            ? GM.xmlHttpRequest.bind(GM)
+            : typeof globalThis.GM?.xmlHttpRequest === 'function'
+              ? globalThis.GM.xmlHttpRequest.bind(globalThis.GM)
+              : null;
+
+    // Prefer GM_xmlhttpRequest so provider calls are not blocked by page CORS.
+    const fetchRawWithTimeout = (url, timeoutMs = 20000) => {
+      const gmXhr = getGmXhr();
       if (gmXhr) {
         return new Promise((resolve, reject) => {
           let settled = false;
@@ -387,17 +437,11 @@
             anonymous: true,
             headers: providerHeaders(url),
             onload: (res) => {
-              const status = Number(res.status) || 0;
-              if (status < 200 || status >= 300) {
-                done(reject, new Error(`HTTP ${status}`));
-                return;
-              }
-              try {
-                const text = res.responseText ?? '';
-                done(resolve, text ? JSON.parse(text) : {});
-              } catch (err) {
-                done(reject, err instanceof Error ? err : new Error(String(err)));
-              }
+              done(resolve, {
+                status: Number(res.status) || 0,
+                responseText: res.responseText ?? '',
+                finalUrl: res.finalUrl || res.final_url || String(url),
+              });
             },
             onerror: () => done(reject, new Error('Network error')),
             ontimeout: () => done(reject, new Error('Request timeout')),
@@ -406,15 +450,64 @@
         });
       }
 
-      // Fallback (extension polyfill should provide GM_xmlhttpRequest)
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), timeoutMs);
-      return fetch(url, { signal: ctrl.signal })
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.json();
-        })
+      return fetch(url, { signal: ctrl.signal, redirect: 'follow' })
+        .then(async (res) => ({
+          status: res.status,
+          responseText: await res.text(),
+          finalUrl: res.url || String(url),
+        }))
         .finally(() => clearTimeout(t));
+    };
+
+    const fetchJsonWithTimeout = async (url, timeoutMs = 20000) => {
+      const res = await fetchRawWithTimeout(url, timeoutMs);
+      if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
+      try {
+        return res.responseText ? JSON.parse(res.responseText) : {};
+      } catch (err) {
+        throw err instanceof Error ? err : new Error(String(err));
+      }
+    };
+
+    // Turn gateway links (p.savenow.to/api/v2/download/HASH) into CDN file links.
+    const resolveFileDownloadUrl = async (progressData) => {
+      const candidates = collectProgressUrlCandidates(progressData);
+      const direct = candidates.find((u) => isDirectFileDownloadUrl(u));
+      if (direct) return direct;
+
+      for (const candidate of candidates) {
+        if (!isGatewayDownloadHost(candidate)) {
+          if (isDirectFileDownloadUrl(candidate)) return candidate;
+          continue;
+        }
+        try {
+          const res = await fetchRawWithTimeout(candidate, 20000);
+          const finalUrl = normalizeDownloadUrl(res.finalUrl || candidate);
+          if (finalUrl && isDirectFileDownloadUrl(finalUrl)) return finalUrl;
+
+          const text = String(res.responseText || '').trim();
+          if (text.startsWith('{')) {
+            try {
+              const nested = JSON.parse(text);
+              const nestedDirect =
+                collectProgressUrlCandidates(nested).find((u) => isDirectFileDownloadUrl(u)) || '';
+              if (nestedDirect) return nestedDirect;
+            } catch (e) {}
+          }
+          // Plain URL body
+          if (/^https?:\/\//i.test(text)) {
+            const bodyUrl = normalizeDownloadUrl(text);
+            if (bodyUrl && isDirectFileDownloadUrl(bodyUrl)) return bodyUrl;
+          }
+        } catch (e) {
+          console.warn('Could not resolve gateway download URL', candidate, e);
+        }
+      }
+
+      // Last resort: first candidate (keeps old behavior rather than hard-failing).
+      return candidates[0] || '';
     };
 
     const setErrorState = () => {
@@ -483,26 +576,49 @@
 
     const pollProgressUrl = (progressURL) => {
       setStatus('Converting...', String(format));
+      let finishRetries = 0;
+      let pollBusy = false;
       container.__ytDownloadPoll = setInterval(async () => {
+        if (pollBusy) return;
+        pollBusy = true;
         try {
           const progressData = await fetchJsonWithTimeout(progressURL, 15000);
 
-          const progress = Math.min((Number(progressData.progress) || 0) / 10, 100);
+          const rawProgress = Number(progressData.progress) || 0;
+          const progress = Math.min(rawProgress / 10, 100);
           progressFill.style.width = `${progress}%`;
           progressText.textContent = `${Math.round(progress)}%`;
           const meta = rememberMeta(progressData);
           setStatus(progress >= 100 ? 'Finishing...' : 'Converting...', meta.format || String(format));
 
-          if (Number(progressData.progress) >= 1000 && progressData.download_url) {
+          if (rawProgress < 1000) return;
+
+          const downloadUrl = await resolveFileDownloadUrl(progressData);
+          if (downloadUrl) {
             clearInterval(container.__ytDownloadPoll);
             container.__ytDownloadPoll = null;
-            markCompleteAndOpen(progressData.download_url);
+            markCompleteAndOpen(downloadUrl);
+            return;
+          }
+
+          const explicitFail =
+            progressData.success === 0 ||
+            progressData.success === false ||
+            progressData.success === '0';
+          finishRetries += 1;
+          if (explicitFail || finishRetries >= 10) {
+            clearInterval(container.__ytDownloadPoll);
+            container.__ytDownloadPoll = null;
+            setErrorState();
+            console.warn('SaveNow finished without download_url', progressData);
           }
         } catch (e) {
           console.error('Error in progress:', e);
           clearInterval(container.__ytDownloadPoll);
           container.__ytDownloadPoll = null;
           setErrorState();
+        } finally {
+          pollBusy = false;
         }
       }, 3000);
     };
@@ -566,6 +682,16 @@
     };
 
     try {
+        setStatus('Preparing download...', String(format));
+        try {
+          saveNowPowToken =
+            (await (typeof ensureSaveNowPowToken === 'function'
+              ? ensureSaveNowPowToken('https://p.savenow.to')
+              : __ytToolsRuntime.ensureSaveNowPowToken?.('https://p.savenow.to'))) || '';
+        } catch (e) {
+          saveNowPowToken = '';
+        }
+
         let started = null;
         let lastErr = null;
 
